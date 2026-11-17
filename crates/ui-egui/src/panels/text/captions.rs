@@ -399,6 +399,31 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "background": after})));
             }
         }
+        // animated captions: the word being spoken lights up in its own colour
+        let animate = craft::ui::choice::Checkbox::new(Bind::given(st.highlight.is_some()))
+            .label(tl!("Word by word"))
+            .tooltip(tl!("Animated captions: the word being spoken is shown in another colour"))
+            .automation_key("text.captions.style.highlight")
+            .show(ui);
+        for event in &animate.events {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                let v = if *after { json!("#ffc800") } else { json!("none") };
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "highlight": v})));
+            }
+        }
+        if let Some([r, g, b, _]) = st.highlight {
+            let color = craft::theme::Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
+            let picked = craft::color_ui::ui::ColorPopover::new(tl!("Highlight colour"), Bind::given(craft::color_ui::ui::PickedColor::rgb(color)))
+                .automation_key("text.captions.style.highlightColor")
+                .picker(|picker| picker.automation_key("text.captions.style.highlightColor.picker"))
+                .show(ui);
+            for event in &picked.events {
+                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                    let [r, g, b, _] = after.color.to_rgba().0;
+                    actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "highlight": format!("#{r:02x}{g:02x}{b:02x}")})));
+                }
+            }
+        }
         outline_controls(ui, tr, actions);
         // Production's strip: a caption before each group, its segments by their letters, the full word as each
         // segment's hover text and description.
