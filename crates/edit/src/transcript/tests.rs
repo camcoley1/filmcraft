@@ -579,10 +579,11 @@ fn an_upward_snap_never_lands_before_the_boundary_at_fractional_rates() {
 #[test]
 fn phrase_fillers_must_be_contiguous() {
     let you_know = ["you know".to_string()];
-    let ok = [word("you", 0.0, 0.3), word("know", 0.4, 0.7)];
+    let next = |w: SeqWord| SeqWord { index: 1, ..w };
+    let ok = [word("you", 0.0, 0.3), next(word("know", 0.4, 0.7))];
     assert_eq!(find_fillers(&ok, &you_know), [0..2]);
     // a long gap between the words
-    let gap = [word("you", 0.0, 0.3), word("know", 1.5, 1.8)];
+    let gap = [word("you", 0.0, 0.3), next(word("know", 1.5, 1.8))];
     assert!(find_fillers(&gap, &you_know).is_empty());
     // different clips
     let mut cross = ok.clone();
@@ -593,6 +594,10 @@ fn phrase_fillers_must_be_contiguous() {
     spk[0].speaker = Some("A".into());
     spk[1].speaker = Some("B".into());
     assert!(find_fillers(&spk, &you_know).is_empty());
+    // a word between them that is not in the list
+    let mut skipped = ok.clone();
+    skipped[1].index = 2;
+    assert!(find_fillers(&skipped, &you_know).is_empty());
     // a single word is unaffected by any of this
     assert_eq!(find_fillers(&cross, &["know".to_string()]), [1..2]);
 }

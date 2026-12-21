@@ -1134,12 +1134,13 @@ fn two_mics(a1: &[(&str, f64, f64)], a2: &[(&str, f64, f64)]) -> Session {
     s
 }
 
-/// What A2 alone says and for how long: a cut into one of its words shortens it.
+/// How much of each of A2's words is heard, over all its clips (at normal speed).
 fn said_on_a2(s: &Session) -> Vec<(String, Tick)> {
-    let mut q = s.active_sequence().unwrap().clone();
-    q.audio_tracks[0].items.clear();
-    let words = filmcraft_edit::transcript::sequence_words(&q, &s.project.transcripts, Some);
-    words.into_iter().map(|w| (w.text, w.end - w.start)).collect()
+    let clips = &s.active_sequence().unwrap().audio_tracks[1].items;
+    let words = &s.project.transcripts[&clips[0].item].words;
+    let heard =
+        |w: &Word| clips.iter().map(|c| (w.end.min(c.source_in + c.duration) - w.start.max(c.source_in)).max(Tick::ZERO)).fold(Tick::ZERO, |a, b| a + b);
+    words.iter().map(|w| (w.text.clone(), heard(w))).collect()
 }
 
 /// The sequence transcript shows one track's words at a time, but a cut takes every track: speech
@@ -1181,4 +1182,65 @@ fn fillers_far_apart_are_separate_cuts() {
     let mut s = two_mics(&[("um", 0.5, 0.8), ("uh", 4.0, 4.3)], &[]);
     let r = s.execute("transcript.removeFillers", json!({})).unwrap();
     assert!(removed_ticks(&r) < Tick::from_seconds_f64(1.0).0, "only the two fillers go, not the time between them: {r}");
+}
+
+/// A clip can start or end inside a word. The transcript leaves the word out when less than half of
+/// it is left, but that part is still heard.
+#[test]
+fn removing_pauses_keeps_the_parts_of_words_at_clip_edges() {
+    let mut s = two_mics(&[("one", 0.0, 0.3), ("two", 4.0, 4.3)], &[("tail", 0.4, 1.2), ("onset", 2.9, 3.7)]);
+    let sec = Tick::from_seconds_f64;
+    s.edit_sequence("Trim", |q, _, _| {
+        let c = &mut q.audio_tracks[1].items[0];
+        (c.start, c.source_in, c.duration) = (c.start + sec(1.0), c.source_in + sec(1.0), sec(2.1));
+        Ok(())
+    })
+    .unwrap();
+    let before = said_on_a2(&s);
+    assert!(before.iter().all(|w| w.1 > Tick::ZERO && w.1 < sec(0.4)), "the premise: less than half of each is left: {before:?}");
+    let r = s.execute("transcript.removePauses", json!({})).unwrap();
+    assert_eq!(said_on_a2(&s), before);
+    assert_eq!(r["removed"], 1, "the silence between them still goes: {r}");
+}
+
+/// A filler cut on frame boundaries leaves a sliver of the filler, which is not speech to keep: the
+/// pause around it still goes whole.
+#[test]
+fn a_sliver_of_a_removed_filler_does_not_split_its_pause() {
+    for (filler, list) in [(vec![("um", 1.03, 1.55)], "um"), (vec![("you", 1.03, 1.28), ("know", 1.28, 1.55)], "you know")] {
+        let mut a1 = vec![("one", 0.0, 0.3)];
+        a1.extend(filler);
+        a1.push(("two", 2.6, 2.9));
+        let mut s = two_mics(&a1, &[]);
+        s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": list})).unwrap();
+        assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1);
+        assert_eq!(s.execute("transcript.removePauses", json!({})).unwrap()["removed"], 1);
+        let w = crate::transcript::sequence_words(&s);
+        assert_eq!(w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+        assert!(w[1].start - w[0].end < Tick::from_seconds_f64(0.5), "{list}: {w:?}");
+    }
+}
+
+/// "you" and "know" are both under A1, but the word said between them is not: they are no "you know".
+#[test]
+fn a_phrase_filler_does_not_skip_a_word_the_other_track_shows() {
+    let mut s = two_mics(&[("so", 0.0, 0.3), ("um", 0.6, 0.9), ("then", 2.5, 2.8)], &[("you", 0.7, 1.0), ("really", 1.05, 1.35), ("know", 1.4, 1.7)]);
+    let sec = Tick::from_seconds_f64;
+    s.edit_sequence("Leave a gap on A1", |q, ctx, _| {
+        let items = &mut q.audio_tracks[0].items;
+        let mut rest = items[0].clone();
+        (rest.start, rest.source_in, rest.duration) = (rest.start + sec(1.4), rest.source_in + sec(1.4), rest.duration - sec(1.4));
+        rest.link = None;
+        rest.id = filmcraft_project::ClipId(*ctx.next_id);
+        *ctx.next_id += 1;
+        items[0].duration = sec(1.0);
+        items.insert(1, rest);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(words(&mut s), ["so", "um", "really", "then"], "the premise");
+    let before = said_on_a2(&s);
+    let r = s.execute("transcript.removeFillers", json!({"fillers": ["um", "you know"]})).unwrap();
+    assert_eq!(said_on_a2(&s), before);
+    assert_eq!(r["removed"], 1, "the part of the filler before it still goes: {r}");
 }

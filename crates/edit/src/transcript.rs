@@ -66,23 +66,48 @@ fn ticks(t: f64) -> Tick {
 /// transcript of a track item's item (`Project::resolve_media`: a subclip's media item); an item it
 /// can't resolve keeps its own id.
 pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>) -> Vec<SeqWord> {
-    collect_words(seq, transcripts, media_of, |_| {})
+    collect_words(seq, transcripts, media_of, |_, _| {})
 }
 
-/// The sequence transcript, and the words it leaves out because a higher track's transcript is shown
-/// there: a second microphone's, say. A cut takes every track, so it has to keep clear of those too.
-/// A word also shown (the same recording on two tracks) is not repeated. The words left out are in
-/// track order, each track's in time order.
-pub fn sequence_speech(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>) -> (Vec<SeqWord>, Vec<SeqWord>) {
-    let mut hidden = Vec::new();
-    let shown = collect_words(seq, transcripts, media_of, |w| hidden.push(w));
+/// All the transcribed speech of a sequence. A cut takes every track, so it has to keep clear of what
+/// the sequence transcript leaves out as well.
+#[derive(Debug, Default)]
+pub struct SequenceSpeech {
+    /// The sequence transcript ([`sequence_words`]).
+    pub shown: Vec<SeqWord>,
+    /// Words left out because a higher track's transcript is shown there: a second microphone's,
+    /// say. The same recording heard twice at once is not repeated.
+    pub hidden: Vec<SeqWord>,
+    /// The parts, inside their clip, of words a clip edge cuts through that are left out because
+    /// their midpoint is outside it.
+    pub trimmed: Vec<SeqWord>,
+}
+
+/// [`sequence_words`] with the speech it leaves out.
+pub fn sequence_speech(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>) -> SequenceSpeech {
+    let (mut hidden, mut trimmed) = (Vec::new(), Vec::new());
+    let shown = collect_words(seq, transcripts, media_of, |w, why| match why {
+        LeftOut::Hidden => hidden.push(w),
+        LeftOut::Trimmed => trimmed.push(w),
+    });
     let seen: HashSet<_> = shown.iter().map(|w| (w.item, w.index, w.start, w.end)).collect();
     hidden.retain(|w| !seen.contains(&(w.item, w.index, w.start, w.end)));
-    (shown, hidden)
+    SequenceSpeech { shown, hidden, trimmed }
 }
 
-/// [`sequence_words`], handing each word a higher track hides to `hidden`.
-fn collect_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>, mut hidden: impl FnMut(SeqWord)) -> Vec<SeqWord> {
+/// Why the sequence transcript leaves a word out (the lists of [`SequenceSpeech`]).
+enum LeftOut {
+    Hidden,
+    Trimmed,
+}
+
+/// [`sequence_words`], handing each word it leaves out to `left_out`.
+fn collect_words(
+    seq: &Sequence,
+    transcripts: &Transcripts,
+    media_of: impl Fn(ItemId) -> Option<ItemId>,
+    mut left_out: impl FnMut(SeqWord, LeftOut),
+) -> Vec<SeqWord> {
     let mut out: Vec<SeqWord> = Vec::new();
     // timeline ranges already served by a higher track's transcribed clips
     let mut claimed = Coverage::default();
@@ -102,9 +127,6 @@ fn collect_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(It
                 let w = &tr.words[wi];
                 let (a, b) = (to_tl(w.start), to_tl(w.end.max(w.start)));
                 let mid = Tick(a.0 + (b.0 - a.0) / 2);
-                if mid < it.start || mid >= it.end() {
-                    continue;
-                }
                 let word = SeqWord {
                     text: w.text.clone(),
                     start: a.max(it.start),
@@ -116,8 +138,12 @@ fn collect_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(It
                     speaker: tr.speaker_name(w),
                     confidence: w.confidence,
                 };
-                if claimed.contains(mid) {
-                    hidden(word);
+                if mid < it.start || mid >= it.end() {
+                    if word.end > word.start {
+                        left_out(word, LeftOut::Trimmed);
+                    }
+                } else if claimed.contains(mid) {
+                    left_out(word, LeftOut::Hidden);
                 } else {
                     out.push(word);
                 }
@@ -364,10 +390,30 @@ pub const DEFAULT_FILLERS: &[&str] = &["um", "uh", "umm", "uhm", "erm", "er", "a
 pub const MAX_PHRASE_GAP: Tick = Tick(TICKS_PER_SECOND / 2);
 
 /// Filler words: word index ranges matching one of `fillers` (each a word or a phrase such as
-/// "you know"; case and punctuation ignored). The words of a phrase must follow each other in one
-/// clip and one speaker with no more than [`MAX_PHRASE_GAP`] between them.
+/// "you know"; case and punctuation ignored). The words of a phrase must follow each other in the
+/// recording, in one clip and one speaker, with no more than [`MAX_PHRASE_GAP`] between them.
 pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Range<usize>> {
     let norm: Vec<String> = words.iter().map(SeqWord::normalized).collect();
+    match_phrases(&norm, fillers, |a, b| {
+        let (a, b) = (&words[a], &words[b]);
+        a.clip == b.clip && a.index + 1 == b.index && a.speaker == b.speaker && b.start - a.end <= MAX_PHRASE_GAP
+    })
+}
+
+/// The words of a recording that are fillers by the rules of [`find_fillers`], whatever clips play
+/// them and whatever part of them is heard.
+pub fn filler_words(t: &Transcript, fillers: &[String]) -> HashSet<usize> {
+    let norm: Vec<String> = t.words.iter().map(|w| filmcraft_project::transcript::normalize_word(&w.text)).collect();
+    let hits = match_phrases(&norm, fillers, |a, b| {
+        let (a, b) = (&t.words[a], &t.words[b]);
+        a.speaker == b.speaker && b.start - a.end <= MAX_PHRASE_GAP
+    });
+    hits.into_iter().flatten().collect()
+}
+
+/// Ranges of `norm` (normalized words) matching one of `fillers`; `joined` says whether the words at
+/// two neighbouring indices can be in one phrase.
+fn match_phrases(norm: &[String], fillers: &[String], joined: impl Fn(usize, usize) -> bool) -> Vec<std::ops::Range<usize>> {
     let mut phrases: Vec<Vec<String>> = fillers
         .iter()
         .map(|f| f.split_whitespace().map(filmcraft_project::transcript::normalize_word).filter(|s| !s.is_empty()).collect::<Vec<_>>())
@@ -375,13 +421,10 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
         .collect();
     // longest phrases first, so "you know" wins over a lone "you"
     phrases.sort_by_key(|p| std::cmp::Reverse(p.len()));
-    let joined = |a: &SeqWord, b: &SeqWord| a.clip == b.clip && a.speaker == b.speaker && b.start - a.end <= MAX_PHRASE_GAP;
     let mut out = Vec::new();
     let mut i = 0;
     while i < norm.len() {
-        let hit = phrases.iter().find(|p| {
-            i + p.len() <= norm.len() && p.iter().enumerate().all(|(k, w)| norm[i + k] == *w) && words[i..i + p.len()].windows(2).all(|x| joined(&x[0], &x[1]))
-        });
+        let hit = phrases.iter().find(|p| norm[i..].starts_with(p.as_slice()) && (i + 1..i + p.len()).all(|k| joined(k - 1, k)));
         match hit {
             Some(p) => {
                 out.push(i..i + p.len());
