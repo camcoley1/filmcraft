@@ -949,3 +949,167 @@ impl MediaSource for UnsupportedVideoWithAudio {
         self.inner.audio(start, frames, sample_rate)
     }
 }
+
+/// The demo project transcribed as single-speaker words `(text, start, end)` in seconds of the
+/// first A1 clip's media.
+fn session_with(list: &[(&str, f64, f64)]) -> Session {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let a = &s.active_sequence().unwrap().audio_tracks[0].items[0];
+    let (item, sin) = (a.item, a.source_in);
+    let mut t = Transcript { language: "en".into(), ..Default::default() };
+    for (text, a, b) in list {
+        t.words.push(Word::new(*text, sin + Tick::from_seconds_f64(*a), sin + Tick::from_seconds_f64(*b)));
+    }
+    t.normalize();
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s
+}
+
+/// Pauses of 1.8 s, 1.1 s, 0.6 s and 0.3 s.
+const PAUSY: &[(&str, f64, f64)] = &[("one", 0.0, 0.3), ("two", 2.1, 2.4), ("three", 3.5, 3.8), ("four", 4.4, 4.7), ("five", 5.0, 5.3)];
+
+fn removed_ticks(r: &serde_json::Value) -> i64 {
+    r["ticks"].as_i64().unwrap()
+}
+
+#[test]
+fn each_pause_preset_removes_something_and_they_are_ordered() {
+    let mut s = session_with(PAUSY);
+    let before = s.active_sequence().unwrap().duration();
+    let mut got = Vec::new();
+    for preset in ["gentle", "balanced", "aggressive"] {
+        let r = s.execute("transcript.removePauses", json!({"preset": preset})).unwrap();
+        assert!(r["removed"].as_u64().unwrap() > 0, "{preset} removes a pause: {r}");
+        got.push((r["removed"].as_u64().unwrap(), removed_ticks(&r)));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().duration(), before, "undo restores the sequence");
+    }
+    assert!(got[0].0 < got[1].0 && got[1].0 < got[2].0, "more pauses cut: {got:?}");
+    assert!(got[0].1 < got[1].1 && got[1].1 < got[2].1, "more time cut: {got:?}");
+}
+
+#[test]
+fn default_pause_parameters_are_the_balanced_preset_without_a_guard() {
+    let mut s = session_with(PAUSY);
+    let mut run = |p: serde_json::Value| {
+        let r = s.execute("transcript.removePauses", p).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        r
+    };
+    let default = run(json!({}));
+    assert_eq!(default, run(json!({"preset": "balanced"})));
+    assert_eq!(default, run(json!({"minSeconds": 1.0, "keepSeconds": 0.15, "onsetGuardMs": 0})));
+    assert_eq!(default, run(json!({"preset": null})));
+}
+
+#[test]
+fn explicit_seconds_override_the_preset() {
+    let mut s = session_with(PAUSY);
+    let mut run = |p: serde_json::Value| {
+        let r = s.execute("transcript.removePauses", p).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        r
+    };
+    let gentle = run(json!({"preset": "gentle"}));
+    // gentle's 1.5 s threshold leaves the 1.1 s pause; an explicit minSeconds of 1.0 cuts it
+    let lower = run(json!({"preset": "gentle", "minSeconds": 1.0}));
+    assert!(lower["removed"].as_u64() > gentle["removed"].as_u64(), "{lower} vs {gentle}");
+    // gentle keeps 0.3 s each side; an explicit keepSeconds of 0 cuts more of the same pause
+    let tight = run(json!({"preset": "gentle", "keepSeconds": 0.0}));
+    assert_eq!(tight["removed"], gentle["removed"]);
+    assert!(removed_ticks(&tight) > removed_ticks(&gentle), "{tight} vs {gentle}");
+    // and an explicit guard wins over the preference
+    let guarded = run(json!({"preset": "gentle", "keepSeconds": 0.0, "onsetGuardMs": 200}));
+    assert!(removed_ticks(&guarded) < removed_ticks(&tight), "{guarded} vs {tight}");
+}
+
+#[test]
+fn malformed_removal_params_fail_before_any_change() {
+    let mut s = session_with(PAUSY);
+    let before = s.active_sequence().unwrap().clone();
+    let words_before = words(&mut s);
+    for bad in [
+        json!({"preset": "extreme"}),
+        json!({"preset": 3}),
+        json!({"preset": null, "minSeconds": -1}),
+        json!({"minSeconds": -1}),
+        json!({"keepSeconds": "x"}),
+        json!({"minSeconds": 1e30}),
+        json!({"onsetGuardMs": "40"}),
+        json!({"preset": "aggressive", "onsetGuardMs": [40]}),
+    ] {
+        assert!(s.execute("transcript.removePauses", bad.clone()).is_err(), "{bad}");
+        assert_eq!(*s.active_sequence().unwrap(), before, "{bad} changed the sequence");
+    }
+    let many: Vec<String> = (0..201).map(|i| format!("w{i}")).collect();
+    for bad in [json!("um"), json!(5), json!({}), json!(["um", 5]), json!([["um"]]), json!([null]), json!(["x".repeat(101)]), json!(many)] {
+        let e = s.execute("transcript.removeFillers", json!({"fillers": bad})).unwrap_err().to_string();
+        assert!(e.contains("fillers"), "{bad}: {e}");
+        assert_eq!(*s.active_sequence().unwrap(), before);
+    }
+    assert!(s.execute("transcript.removeFillers", json!({"fillers": ["two"], "onsetGuardMs": "x"})).is_err());
+    assert_eq!(*s.active_sequence().unwrap(), before);
+    assert_eq!(words(&mut s), words_before);
+    // a full-size list is accepted
+    let ok: Vec<String> = (0..200).map(|i| format!("w{i}")).collect();
+    assert_eq!(s.execute("transcript.removeFillers", json!({"fillers": ok})).unwrap()["removed"], 0);
+}
+
+#[test]
+fn undoing_a_filler_removal_restores_the_words_and_the_sequence() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let before = s.active_sequence().unwrap().clone();
+    let words_before = words(&mut s);
+    let r = s.execute("transcript.removeFillers", json!({"onsetGuardMs": 40})).unwrap();
+    assert_eq!(r["removed"], 1, "{r}");
+    assert!(!words(&mut s).contains(&"um".to_string()));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), before);
+    assert_eq!(words(&mut s), words_before);
+}
+
+#[test]
+fn a_phrase_filler_from_the_preference_goes_through_remove_fillers() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    // "Hello um" is contiguous (0.1 s apart); "world. Second" is a 1.2 s pause apart
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": "world second, hello um"})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1);
+    assert_eq!(words(&mut s), ["world.", "Second", "speaker", "here."]);
+}
+
+#[test]
+fn filler_list_and_onset_guard_come_from_preferences() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let get = |s: &mut Session, k: &str| s.execute("prefs.get", json!({"key": k})).unwrap();
+    assert_eq!(get(&mut s, "mediaAnalysis.onsetGuardMs"), json!(0), "no guard out of the box");
+    assert!(get(&mut s, "mediaAnalysis.fillerWords").as_str().unwrap().contains("um"));
+    // hostile values are refused
+    assert!(s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": 5})).is_err());
+    assert!(s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": "x".repeat(5000)})).is_err());
+    // a list without "um" removes nothing; a list with "hello" removes that word
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": "like, you know"})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 0);
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": " Hello , "})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1);
+    assert!(!words(&mut s).contains(&"Hello".to_string()));
+    s.execute("edit.undo", json!({})).unwrap();
+    // a blank list falls back to the built-in one; an explicit `fillers` param still wins
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": ""})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({"fillers": ["world"]})).unwrap()["removed"], 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1, "built-in um");
+    s.execute("edit.undo", json!({})).unwrap();
+    // the guard preference feeds the commands and an explicit param overrides it
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.onsetGuardMs", "value": 500})).unwrap();
+    let ticks = |s: &mut Session, p: serde_json::Value| removed_ticks(&s.execute("transcript.removePauses", p).unwrap());
+    let from_pref = ticks(&mut s, json!({"minSeconds": 1.0, "keepSeconds": 0.0}));
+    s.execute("edit.undo", json!({})).unwrap();
+    let explicit = ticks(&mut s, json!({"minSeconds": 1.0, "keepSeconds": 0.0, "onsetGuardMs": 0}));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(explicit > from_pref, "the 500 ms preference keeps more air: {explicit} vs {from_pref}");
+}

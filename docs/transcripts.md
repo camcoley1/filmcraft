@@ -59,11 +59,49 @@ the control channel and MCP agents can do the same.
 | `transcript.select` | Mark In/Out around words `from..=to` (frame-snapped outward) and move the playhead there. |
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
 | `transcript.renameSpeaker` | Rename a speaker by name (every transcript) or by index in one `item`. |
-| `transcript.removeFillers` | Ripple-delete filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). |
-| `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. |
+| `transcript.removeFillers` | Ripple-delete filler words (`fillers`, else the Settings list, default um/uh/erm/…; phrases such as "you know" allowed). `onsetGuardMs`: see [Tightening speech](#tightening-speech-presets-and-the-onset-guard). |
+| `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. `preset` and `onsetGuardMs`: see [Tightening speech](#tightening-speech-presets-and-the-onset-guard). |
 | `transcript.createCaptions` | Lay the words out as captions on a new caption track (`maxChars`, `lines`, `minSeconds`, `maxSeconds`, `gapFrames`). |
 | `transcript.export` | Write the sequence transcript to `path` as a script to read, edit or print: the sequence's name, then a paragraph per speaker turn or pause (`paragraphGapSeconds`, default 1.5). `format` is `txt`, `docx` or `hwpx` (default: from the file extension, else `txt`); `timecodes` (default off) and `speakers` (default on) label each paragraph. `replace: false` refuses to write over a file. In the app: File ▸ Export ▸ Export Transcript…, or the button in the Transcript tab. |
 | `transcript.models` / `transcript.downloadModel` | List the speech models (size, licence, installed) / download one. |
+
+## Tightening speech: presets and the onset guard
+
+`transcript.removePauses` takes `preset`, which sets `minSeconds` and `keepSeconds` together:
+
+| Preset | `minSeconds` | `keepSeconds` |
+|---|---|---|
+| `gentle` | 1.5 | 0.3 |
+| `balanced` (default) | 1.0 | 0.15 |
+| `aggressive` | 0.5 | 0.08 |
+
+An explicit `minSeconds` or `keepSeconds` in the same call wins over the preset. An unknown preset,
+or seconds outside 0 to 3600, is an error, and nothing is cut.
+
+Both commands take `onsetGuardMs`: no cut comes closer than that to the word before or after the
+removed range. Whisper word times often start a little late, so a guard of about 40 ms protects the
+attack of the next word and the tail of the last one. A pause cut keeps the larger of `keepSeconds`
+and the guard; a filler that touches its neighbours keeps a guard-wide sliver of itself instead of
+clipping them. The default is the `mediaAnalysis.onsetGuardMs` preference, which is 0 (no guard)
+out of the box, so the commands cut as before unless a guard is set. Numbers are rounded and clamped
+to 0 to 500; anything else is an error.
+
+The filler list (comma separated, phrases allowed; blank means the built-in list) and the default
+onset guard are the preferences `mediaAnalysis.fillerWords` and `mediaAnalysis.onsetGuardMs`
+(Settings ▸ Media Analysis & Transcription), also reachable with `prefs.get` and `prefs.set`. An
+explicit `fillers` list must be at most 200 strings of at most 100 characters each; anything else is
+an error.
+
+Whatever the parameters, the cuts also:
+
+- never cut into a word still being said on another track: a pause is measured from the latest end
+  of every word before it, and a filler cut keeps clear of every word it would reach, not only its
+  neighbours in the list;
+- treat fillers that touch (`um uh`) as one cut, so no sliver is left between them;
+- match a phrase filler such as "you know" only when its words are in one clip, from one speaker,
+  and at most 0.5 s apart;
+- land on frame boundaries at fractional rates such as 29.97 without rounding a tick into the word
+  before.
 
 ## Speech recognition
 

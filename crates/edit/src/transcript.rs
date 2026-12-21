@@ -284,25 +284,48 @@ pub fn media_word_range(t: &Transcript, a: usize, b: usize, rate: FrameRate) -> 
     Some(TimeRange::from_bounds(s, e2))
 }
 
-/// Pauses between consecutive words of at least `min`, as the ranges to remove: each keeps `keep`
-/// of silence next to both words and is snapped inward to frames (pauses shorter than one frame
-/// after that are skipped).
-pub fn find_pauses(words: &[SeqWord], min: Tick, keep: Tick, rate: FrameRate) -> Vec<TimeRange> {
+/// Default onset guard in milliseconds (see [`find_pauses`]): none, so the commands cut as they
+/// always have unless a guard is asked for (the `mediaAnalysis.onsetGuardMs` preference or the
+/// `onsetGuardMs` parameter).
+pub const DEFAULT_ONSET_GUARD_MS: u32 = 0;
+/// Largest accepted onset guard in milliseconds.
+pub const MAX_ONSET_GUARD_MS: u32 = 500;
+
+/// The onset guard as ticks, with a hostile value clamped into `0..=MAX_ONSET_GUARD_MS`.
+pub fn onset_guard(ms: u32) -> Tick {
+    Tick(i64::from(ms.min(MAX_ONSET_GUARD_MS)) * (TICKS_PER_SECOND / 1000))
+}
+
+/// `t` snapped up to the next frame boundary (itself when already on one). Goes through the frame
+/// index, since `frame_duration()` is floored at rates whose frame is not a whole number of ticks
+/// and adding it to a snapped time could land a tick before the real boundary.
+fn snap_up(rate: FrameRate, t: Tick) -> Tick {
+    let down = rate.snap(t);
+    if down < t { rate.tick_of(rate.frame_at(t).saturating_add(1)) } else { down }
+}
+
+/// Pauses between the words of at least `min`, as the ranges to remove: each keeps
+/// `max(keep, guard)` of silence next to both words and is snapped inward to frames (pauses shorter
+/// than one frame after that are skipped). The `guard` (onset guard) is the least distance a cut may
+/// come to either neighbouring word, so word timings that start a little late never lose the
+/// attack of the word after the cut, nor the tail of the word before it. A pause is measured from
+/// the latest end of every word before it, so a word still being said on another track (one that
+/// overlaps the words after it) is never cut into.
+pub fn find_pauses(words: &[SeqWord], min: Tick, keep: Tick, guard: Tick, rate: FrameRate) -> Vec<TimeRange> {
+    let keep = keep.max(guard).max(Tick::ZERO);
     let mut out = Vec::new();
-    for p in words.windows(2) {
-        let (a, b) = (p[0].end, p[1].start);
+    let mut said: Option<Tick> = None;
+    for w in words {
+        let before = said.replace(said.map_or(w.end, |m| m.max(w.end)));
+        let Some(a) = before else { continue };
+        let b = w.start;
         if b - a < min || b <= a {
             continue;
         }
-        let s = a + keep;
-        let e = b - keep;
-        let mut s2 = rate.snap(s);
-        if s2 < s {
-            s2 += rate.frame_duration();
-        }
-        let e2 = rate.snap(e);
-        if e2 > s2 {
-            out.push(TimeRange::from_bounds(s2, e2));
+        let s = snap_up(rate, a + keep);
+        let e = rate.snap(b - keep);
+        if e > s {
+            out.push(TimeRange::from_bounds(s, e));
         }
     }
     out
@@ -311,8 +334,12 @@ pub fn find_pauses(words: &[SeqWord], min: Tick, keep: Tick, rate: FrameRate) ->
 /// The default filler words and phrases (configurable in preferences and per command).
 pub const DEFAULT_FILLERS: &[&str] = &["um", "uh", "umm", "uhm", "erm", "er", "ah", "hmm", "mm", "mhm"];
 
+/// Longest silence between two words of a filler phrase such as "you know".
+pub const MAX_PHRASE_GAP: Tick = Tick(TICKS_PER_SECOND / 2);
+
 /// Filler words: word index ranges matching one of `fillers` (each a word or a phrase such as
-/// "you know"; case and punctuation ignored).
+/// "you know"; case and punctuation ignored). The words of a phrase must follow each other in one
+/// clip and one speaker with no more than [`MAX_PHRASE_GAP`] between them.
 pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Range<usize>> {
     let norm: Vec<String> = words.iter().map(SeqWord::normalized).collect();
     let mut phrases: Vec<Vec<String>> = fillers
@@ -322,10 +349,13 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
         .collect();
     // longest phrases first, so "you know" wins over a lone "you"
     phrases.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let joined = |a: &SeqWord, b: &SeqWord| a.clip == b.clip && a.speaker == b.speaker && b.start - a.end <= MAX_PHRASE_GAP;
     let mut out = Vec::new();
     let mut i = 0;
     while i < norm.len() {
-        let hit = phrases.iter().find(|p| i + p.len() <= norm.len() && p.iter().enumerate().all(|(k, w)| norm[i + k] == *w));
+        let hit = phrases.iter().find(|p| {
+            i + p.len() <= norm.len() && p.iter().enumerate().all(|(k, w)| norm[i + k] == *w) && words[i..i + p.len()].windows(2).all(|x| joined(&x[0], &x[1]))
+        });
         match hit {
             Some(p) => {
                 out.push(i..i + p.len());
@@ -337,21 +367,34 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
     out
 }
 
-/// Timeline ranges removing the filler words `hits`: each word range snapped to the nearest frames
-/// (never into the neighbouring words' frames).
-pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: FrameRate) -> Vec<TimeRange> {
-    let mut out = Vec::new();
+/// Timeline ranges removing the filler words `hits`: each word range (hits that touch count as one)
+/// snapped to the nearest frames, then pulled inward so no cut comes closer than `guard` to any
+/// other word it reaches (never into the neighbouring words' frames; a filler touching its
+/// neighbour keeps a `guard` sliver rather than clipping the neighbour; words overlapping it from
+/// other tracks are protected the same way).
+pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], guard: Tick, rate: FrameRate) -> Vec<TimeRange> {
+    let guard = guard.max(Tick::ZERO);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
     for h in hits {
-        let (a, b) = (h.start, h.end - 1);
-        let mut s = rate.snap_nearest(words[a].start);
-        let mut e = rate.snap_nearest(words[b].end);
-        if a > 0 && s < words[a - 1].end {
-            s = rate.snap(words[a - 1].end) + rate.frame_duration();
+        match merged.last_mut() {
+            Some(l) if l.end == h.start && h.end > h.start => l.end = h.end,
+            _ => merged.push(h.clone()),
         }
-        if let Some(n) = words.get(b + 1)
-            && e > n.start
-        {
-            e = rate.snap(n.start);
+    }
+    let mut out = Vec::new();
+    for h in &merged {
+        let (Some(first), Some(last)) = (words.get(h.start), h.end.checked_sub(1).and_then(|b| words.get(b))) else { continue };
+        let mut s = rate.snap_nearest(first.start);
+        let mut e = rate.snap_nearest(last.end);
+        for (i, w) in words.iter().enumerate() {
+            if h.contains(&i) || w.end + guard <= s || w.start - guard >= e {
+                continue;
+            }
+            if w.start < first.start {
+                s = s.max(snap_up(rate, w.end + guard));
+            } else {
+                e = e.min(rate.snap(w.start - guard));
+            }
         }
         if e > s {
             out.push(TimeRange::from_bounds(s, e));

@@ -1493,22 +1493,68 @@ fn remove_ranges(s: &mut Session, label: &str, ranges: Vec<TimeRange>) -> Result
     Ok(json!({"removed": n, "ticks": total.0, "seconds": total.0 as f64 / TICKS_PER_SECOND as f64}))
 }
 
+/// `onsetGuardMs`: how close a cut may come to the neighbouring words, in milliseconds (default:
+/// the `mediaAnalysis.onsetGuardMs` preference, 0 out of the box). Numbers are rounded and clamped
+/// to `0..=500`; anything else is refused.
+fn onset_guard_p(p: &Value, cmd: &str, default_ms: u32) -> Result<Tick> {
+    let Some(v) = p.get("onsetGuardMs").filter(|v| !v.is_null()) else { return Ok(tx::onset_guard(default_ms)) };
+    let ms = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad(cmd, "`onsetGuardMs` must be a number of milliseconds from 0 to 500"))?;
+    Ok(tx::onset_guard(ms.round().clamp(0.0, f64::from(tx::MAX_ONSET_GUARD_MS)) as u32))
+}
+
+/// The `balanced` preset's (`minSeconds`, `keepSeconds`), which is also the default.
+const BALANCED: (f64, f64) = (1.0, 0.15);
+
+/// Presets for Remove Pauses: (name, `minSeconds`, `keepSeconds`).
+const PAUSE_PRESETS: &[(&str, f64, f64)] = &[("gentle", 1.5, 0.3), ("balanced", BALANCED.0, BALANCED.1), ("aggressive", 0.5, 0.08)];
+
+/// Most entries and longest entry (in characters) of an explicit `fillers` list.
+const MAX_FILLERS: usize = 200;
+const MAX_FILLER_CHARS: usize = 100;
+
+/// A seconds parameter: a finite number from 0 to 3600, else refused.
+fn seconds_p(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    v.as_f64()
+        .filter(|x| x.is_finite() && (0.0..=3600.0).contains(x))
+        .map(Some)
+        .ok_or_else(|| bad(cmd, format!("`{key}` must be a number of seconds from 0 to 3600")))
+}
+
 fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "transcript.removePauses";
+    let (preset_min, preset_keep) = match p.get("preset").filter(|v| !v.is_null()) {
+        None => BALANCED,
+        Some(v) => {
+            let hit = v.as_str().and_then(|n| PAUSE_PRESETS.iter().find(|(name, ..)| *name == n));
+            let names: Vec<&str> = PAUSE_PRESETS.iter().map(|x| x.0).collect();
+            let hit = hit.ok_or_else(|| bad(CMD, format!("unknown `preset`; use one of: {}", names.join(", "))))?;
+            (hit.1, hit.2)
+        }
+    };
+    let min = Tick::from_seconds_f64(seconds_p(p, "minSeconds", CMD)?.unwrap_or(preset_min));
+    let keep = Tick::from_seconds_f64(seconds_p(p, "keepSeconds", CMD)?.unwrap_or(preset_keep));
+    let guard = onset_guard_p(p, CMD, s.prefs.media_analysis.onset_guard_ms)?;
     let words = sequence_words(s);
-    let min = Tick::from_seconds_f64(f64_p(p, "minSeconds").unwrap_or(1.0));
-    let keep = Tick::from_seconds_f64(f64_p(p, "keepSeconds").unwrap_or(0.15));
-    let ranges = tx::find_pauses(&words, min, keep, s.sequence_rate());
+    let ranges = tx::find_pauses(&words, min, keep, guard, s.sequence_rate());
     remove_ranges(s, "Remove Pauses", ranges)
 }
 
 fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
-    let words = sequence_words(s);
-    let fillers: Vec<String> = match p.get("fillers").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        None => tx::DEFAULT_FILLERS.iter().map(|f| f.to_string()).collect(),
+    const CMD: &str = "transcript.removeFillers";
+    let fillers: Vec<String> = match p.get("fillers").filter(|v| !v.is_null()) {
+        Some(v) => {
+            let list = v.as_array().filter(|a| a.len() <= MAX_FILLERS);
+            let list: Option<Vec<String>> =
+                list.and_then(|a| a.iter().map(|x| x.as_str().filter(|s| s.chars().count() <= MAX_FILLER_CHARS).map(str::to_string)).collect());
+            list.ok_or_else(|| bad(CMD, format!("`fillers` must be a list of at most {MAX_FILLERS} strings of at most {MAX_FILLER_CHARS} characters")))?
+        }
+        None => s.prefs.media_analysis.fillers(),
     };
+    let guard = onset_guard_p(p, CMD, s.prefs.media_analysis.onset_guard_ms)?;
+    let words = sequence_words(s);
     let hits = tx::find_fillers(&words, &fillers);
-    let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
+    let ranges = tx::filler_ranges(&words, &hits, guard, s.sequence_rate());
     remove_ranges(s, "Remove Filler Words", ranges)
 }
 
@@ -1824,7 +1870,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.removePauses",
             "Remove Pauses",
             &["Sequence", "Transcript"],
-            r#"{"minSeconds":f?,"keepSeconds":f?}"#,
+            r#"{"preset":"gentle"|"balanced"|"aggressive"?,"minSeconds":f?,"keepSeconds":f?,"onsetGuardMs":n?}"#,
             has_transcript,
             remove_pauses,
             true,
@@ -1838,7 +1884,15 @@ pub fn commands() -> Vec<CommandSpec> {
             crate::transcript_export::export,
             true,
         ),
-        spec("transcript.removeFillers", "Remove Filler Words", &["Sequence", "Transcript"], r#"{"fillers":[str]?}"#, has_transcript, remove_fillers, true),
+        spec(
+            "transcript.removeFillers",
+            "Remove Filler Words",
+            &["Sequence", "Transcript"],
+            r#"{"fillers":[str]?,"onsetGuardMs":n?}"#,
+            has_transcript,
+            remove_fillers,
+            true,
+        ),
         spec(
             "transcript.createCaptions",
             "Create Captions from Transcript…",
