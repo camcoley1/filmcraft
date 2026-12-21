@@ -3,6 +3,8 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, build, builder, demo_session, driver, start};
+use egui::accesskit::Toggled;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
 
@@ -130,4 +132,19 @@ fn caption_style_menu_sets_word_animation_safe_area_and_word_by_word() {
     let st = style(&mut d);
     assert_eq!((st["highlight"].clone(), st["animation"].clone()), (json!("#ffc800ff"), json!("none")), "{st}");
     assert_eq!(d.ids("text.captions.style.highlightColor").first().map(String::as_str), Some("text.captions.style.highlightColor"));
+    // Static is not checked while the highlight animates the words, and picking it stops the highlight
+    let static_checked = |d: &mut Driver| {
+        d.ok("ui.click", json!({"id": "text.captions.style.menu"}));
+        d.frames(2);
+        d.ok("ui.click", json!({"id": "text.captions.style.animation"}));
+        d.frames(3);
+        d.harness.get_by_label("Static").accesskit_node().toggled().expect("a checkable row")
+    };
+    assert_eq!(static_checked(&mut d), Toggled::False, "Word by word is on");
+    d.ok("ui.click", json!({"id": "text.captions.style.animation.option.none"}));
+    d.frames(3);
+    let st = style(&mut d);
+    assert_eq!((st["highlight"].clone(), st["animation"].clone()), (json!(null), json!("none")), "{st}");
+    assert!(d.ids("text.captions.style.highlightColor").is_empty(), "Word by word is off again");
+    assert_eq!(static_checked(&mut d), Toggled::True);
 }

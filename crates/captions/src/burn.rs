@@ -275,6 +275,34 @@ fn timed_word(lines: &[String], words: &[WordTiming], t: Tick) -> Option<(usize,
     None
 }
 
+/// Left and right edge of the word at bytes `a..b` of `line`, as laid out in `l`, by advance
+/// widths. Glyph origins will not do: a positioned mark or a shaped letter is drawn off its pen
+/// position. Each part of the word in one direction starts at its caret (on the right in
+/// right-to-left text) and ends at the next caret; where the direction may change after it, that
+/// caret is somewhere else, so the part ends its own measured advance away.
+fn word_extent(l: &filmcraft_text::Layout, line: &str, ts: &TextStyle, a: usize, b: usize) -> Option<(f32, f32)> {
+    let row = l.lines.first()?;
+    let caret = |pos: usize| row.carets.binary_search_by_key(&pos, |c| c.0).ok().and_then(|i| row.carets.get(i)).map(|c| c.1);
+    let mut out: Option<(f32, f32)> = None;
+    for (run, rtl) in &row.runs {
+        let (s, e) = (a.max(run.start), b.min(run.end));
+        if s >= e {
+            continue;
+        }
+        let Some(from) = caret(s) else { continue };
+        let to = match caret(e).filter(|_| e < run.end) {
+            Some(x) => x,
+            None => {
+                let w = filmcraft_text::measure(line.get(s..e).unwrap_or(""), ts);
+                if *rtl { from - w } else { from + w }
+            }
+        };
+        let (x0, x1) = (from.min(to), from.max(to));
+        out = Some(out.map_or((x0, x1), |(p, q)| (p.min(x0), q.max(x1))));
+    }
+    out
+}
+
 /// Pop scale and box pad (pixels at 1080 lines) of an animation, made safe for drawing.
 fn anim_params(a: CaptionAnimation) -> (f32, f32) {
     match a {
@@ -440,12 +468,10 @@ fn draw(c: &Caption, style: &CaptionStyle, words: Words, w: usize, h: usize) -> 
             }
             continue;
         };
-        // one pass: glyphs in cluster order walked against the words (byte ranges, ascending);
-        // glyph positions sorted once to find each word's right edge
+        // one pass: glyphs in cluster order walked against the words (byte ranges, ascending)
         let mut by_cluster: Vec<&filmcraft_text::Glyph> = l.glyphs.iter().collect();
         by_cluster.sort_by_key(|g| g.cluster);
-        let mut gx: Vec<f32> = l.glyphs.iter().map(|g| g.x).collect();
-        gx.sort_by(f32::total_cmp);
+        let line_y = l.lines.first().map_or(0.0, |r| r.baseline);
         let mut next = 0usize;
         for (a, b) in word_spans(line) {
             while by_cluster.get(next).is_some_and(|g| g.cluster < a) {
@@ -456,13 +482,11 @@ fn draw(c: &Caption, style: &CaptionStyle, words: Words, w: usize, h: usize) -> 
                 next += 1;
             }
             let glyphs: Vec<filmcraft_text::Glyph> = by_cluster.get(from..next).unwrap_or(&[]).iter().map(|g| **g).collect();
-            let Some(g0) = glyphs.first().copied() else { continue };
-            // the word spans from its leftmost glyph to the next glyph to its right (the space
-            // after it) or the line end; glyph order is visual order only for left-to-right text
-            let left = glyphs.iter().map(|g| g.x).fold(g0.x, f32::min);
-            let last = glyphs.iter().map(|g| g.x).fold(g0.x, f32::max);
-            let right = gx.get(gx.partition_point(|&x| x <= last)).copied().unwrap_or(lw).min(lw).max(last);
-            let tw = (right - left).max(0.0);
+            if glyphs.is_empty() {
+                // nothing to draw, but it is a word: the later ones keep their timings
+                word += 1;
+                continue;
+            }
             let part = filmcraft_text::Layout { glyphs, vertical: l.vertical, ..Default::default() };
             let Some(wt) = c.words.get(word) else {
                 // no timing for this word: draw it as a static caption would
@@ -472,17 +496,18 @@ fn draw(c: &Caption, style: &CaptionStyle, words: Words, w: usize, h: usize) -> 
             word += 1;
             let spoken = wt.start <= now;
             let active = spoken && now < wt.end();
-            match style.animation {
-                CaptionAnimation::KaraokeHighlight { .. } if spoken => draw_into(&mut lit, &part, &at),
-                CaptionAnimation::WordPop { .. } if active => {
+            // only the word being spoken needs its edges (word pop and boxed word)
+            let edges = if active && !karaoke { word_extent(&l, line, &ts, a, b) } else { None };
+            match (style.animation, edges) {
+                (CaptionAnimation::KaraokeHighlight { .. }, _) if spoken => draw_into(&mut lit, &part, &at),
+                (CaptionAnimation::WordPop { .. }, Some((left, right))) => {
                     // scale about the word's centre on its baseline
-                    let cx = left + tw / 2.0;
-                    let m = [pop, 0.0, 0.0, pop, lx + cx * (1.0 - pop), baseline.round() + g0.y * (1.0 - pop)];
+                    let cx = (left + right) / 2.0;
+                    let m = [pop, 0.0, 0.0, pop, lx + cx * (1.0 - pop), baseline.round() + line_y * (1.0 - pop)];
                     draw_into(&mut cover, &part, &m);
                 }
-                CaptionAnimation::Boxed { .. } if active => {
-                    let x0 = lx + left;
-                    fill_rect(&mut boxm, grid, [x0 - box_pad, x0 + tw + box_pad, lt, lt + lh]);
+                (CaptionAnimation::Boxed { .. }, Some((left, right))) => {
+                    fill_rect(&mut boxm, grid, [lx + left - box_pad, lx + right + box_pad, lt, lt + lh]);
                     draw_into(&mut cover, &part, &at);
                 }
                 _ => draw_into(&mut cover, &part, &at),
@@ -1404,6 +1429,74 @@ mod tests {
             let box_w = (x1 - x0 + 1) as f32;
             let want = filmcraft_text::measure(word, &ts);
             assert!((box_w - want).abs() <= 2.0, "{word}: box {box_w} vs measured {want}");
+        }
+    }
+
+    /// Leftmost and rightmost frame columns of the pixels `pick` accepts (pixel index, pixel).
+    fn columns(o: &Overlay, pick: impl Fn(usize, &[f32]) -> bool) -> (f32, f32) {
+        let xs: Vec<usize> = o.px.chunks(4).enumerate().filter(|(j, p)| pick(*j, p)).map(|(j, _)| j % o.w).collect();
+        let edge = |x: Option<&usize>| (o.x + *x.expect("pixels") as i32) as f32;
+        (edge(xs.iter().min()), edge(xs.iter().max()) + 1.0)
+    }
+
+    /// Accents no single character carries, Hebrew points, Arabic marks and mixed directions:
+    /// glyphs are drawn off their pen positions, or right to left.
+    const POSITIONED: [&str; 5] = [
+        "max\u{301} x\u{302}\u{323}ray q\u{308} end",
+        "\u{5e9}\u{5c1}\u{5b8}\u{5dc}\u{5d5}\u{5b9}\u{5dd} \u{5e2}\u{5d5}\u{5b9}\u{5dc}\u{5b8}\u{5dd} \u{5d8}\u{5d5}\u{5b9}\u{5d1}",
+        "\u{645}\u{64e}\u{631}\u{652}\u{62d}\u{64e}\u{628}\u{64b}\u{627} \u{64a}\u{64e}\u{627} \u{639}\u{64e}\u{627}\u{644}\u{64e}\u{645}",
+        "one \u{5e9}\u{5dc}\u{5d5}\u{5dd} two",
+        "abc (\u{5e9}\u{5dc}\u{5d5}\u{5dd}) 12",
+    ];
+
+    /// The box of each word is as wide as the word's advance, and the boxes of a line's words lie
+    /// side by side, whatever the script.
+    #[test]
+    fn boxed_words_span_their_advance_in_every_script() {
+        let ts = caption_style("Inter", "SemiBold", 54.0);
+        let st = style(CaptionAnimation::Boxed { box_color: [255, 0, 0, 255], pad: 0.0 });
+        for text in POSITIONED {
+            let c = spelled(text);
+            let mut boxes = Vec::new();
+            for (k, w) in c.words.iter().enumerate() {
+                let o = render_caption_at_time(&c, &st, w.start, 1920, 1080).unwrap();
+                let (x0, x1) = columns(&o, |_, p| p[3] > 0.5 && p[0] > 0.5 && p[1] < 0.1);
+                let want = filmcraft_text::measure(&w.text, &ts);
+                assert!((x1 - x0 - want).abs() <= 2.0, "{text:?} word {k}: box {x0}..{x1}, advance {want}");
+                boxes.push((x0, x1));
+            }
+            boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(boxes.windows(2).all(|b| b[0].1 < b[1].0), "{text:?}: a gap between words: {boxes:?}");
+        }
+    }
+
+    /// A popped word grows about the middle of its advance: its ink lands where scaling the
+    /// unpopped ink about that point puts it.
+    #[test]
+    fn popped_words_grow_about_their_centre_in_every_script() {
+        let ts = caption_style("Inter", "SemiBold", 54.0);
+        let pop = 1.2;
+        let mark = CaptionStyle { background: false, highlight: Some(YELLOW), ..Default::default() };
+        for text in POSITIONED {
+            let c = spelled(text);
+            let boxed = style(CaptionAnimation::Boxed { box_color: [255, 0, 0, 255], pad: 0.0 });
+            let popped = style(CaptionAnimation::WordPop { scale: pop });
+            let still = render_caption_at_time(&c, &popped, Tick(-1), 1920, 1080).unwrap();
+            for (k, w) in c.words.iter().enumerate() {
+                let at = |st: &CaptionStyle| render_caption_at_time(&c, st, w.start, 1920, 1080).unwrap();
+                let (b0, b1) = columns(&at(&boxed), |_, p| p[3] > 0.5 && p[0] > 0.5 && p[1] < 0.1);
+                assert!((b1 - b0 - filmcraft_text::measure(&w.text, &ts)).abs() <= 2.0);
+                let cx = (b0 + b1) / 2.0;
+                let (i0, i1) = columns(&at(&mark), |_, p| p[3] > 0.5 && p[2] < 0.5 * p[0]);
+                let (g0, g1) = columns(&at(&popped), |j, p| (p[3] - still.px[j * 4 + 3]).abs() > 0.3);
+                let scaled = |x: f32| cx + (x - cx) * pop;
+                assert!(
+                    (g0 - scaled(i0)).abs() <= 4.0 && (g1 - scaled(i1)).abs() <= 4.0,
+                    "{text:?} word {k}: grew to {g0}..{g1}, not {}..{}",
+                    scaled(i0),
+                    scaled(i1)
+                );
+            }
         }
     }
 

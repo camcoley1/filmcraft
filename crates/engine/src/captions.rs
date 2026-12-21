@@ -695,7 +695,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Caption Track Style",
             &[],
             None,
-            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"highlight":"#rrggbb[aa]"|"none"? (animated captions: the spoken word in this colour; clears animation),"animation":"none|karaoke|pop|boxed"? (word animation for captions with word timings; clears highlight),"highlightColor":str? (karaoke),"popScale":0.5..3? (pop),"boxColor":str? (boxed),"boxPad":0..200 px at 1080 lines? (boxed),"safeArea":"top|middle|bottom"? (9:16 safe-area anchor and margin; explicit anchor/margin win),"reset":bool?}"##,
+            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"highlight":"#rrggbb[aa]"|"none"? (animated captions: the spoken word in this colour; clears animation),"animation":"none|karaoke|pop|boxed"? (word animation for captions with word timings; clears highlight, `none` = static captions),"highlightColor":str? (karaoke),"popScale":0.5..3? (pop),"boxColor":str? (boxed),"boxPad":0..200 px at 1080 lines? (boxed),"safeArea":"top|middle|bottom"? (9:16 safe-area anchor and margin; explicit anchor/margin win),"reset":bool?}"##,
             has_caption_track,
             |s, p| {
                 let tid = track_param(s, p).ok_or_else(|| {
@@ -767,14 +767,16 @@ pub fn commands() -> Vec<CommandSpec> {
                         Some(_) => return Err(bad("captions.setStyle", "`highlight` must be a colour (#rrggbb) or \"none\"")),
                     }
                     // one way of animating words at a time: turning the highlight on clears the
-                    // animation preset and picking a preset clears the highlight
+                    // animation preset, and picking any preset clears the highlight ("none" is
+                    // static captions, so nothing may keep moving)
                     let highlight_on = p.get("highlight").is_some() && y.highlight.is_some();
-                    let animation_on = p.get("animation").is_some() && !y.animation.is_none();
-                    match (highlight_on, animation_on) {
-                        (true, true) => return Err(bad("captions.setStyle", "give either `highlight` or an `animation`, not both")),
-                        (true, false) => y.animation = CaptionAnimation::None,
-                        (false, true) => y.highlight = None,
-                        (false, false) => {}
+                    if highlight_on {
+                        if p.get("animation").is_some() && !y.animation.is_none() {
+                            return Err(bad("captions.setStyle", "give either `highlight` or an `animation`, not both"));
+                        }
+                        y.animation = CaptionAnimation::None;
+                    } else if p.get("animation").is_some() {
+                        y.highlight = None;
                     }
                     if let Some(v) = f64_p(&p, "outline") {
                         y.outline = (v as f32).clamp(0.0, 40.0);

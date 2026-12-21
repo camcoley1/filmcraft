@@ -1043,7 +1043,7 @@ fn set_style_highlight_and_animation_clear_each_other() {
     s.execute("captions.setStyle", json!({"track": "C1", "animation": "karaoke"})).unwrap();
     assert_eq!(style(&s).highlight, None);
     assert!(matches!(style(&s).animation, CaptionAnimation::KaraokeHighlight { .. }));
-    // turning the highlight off leaves the preset; a static preset leaves the highlight
+    // turning the highlight off leaves the preset
     s.execute("captions.setStyle", json!({"track": "C1", "highlight": "none"})).unwrap();
     assert!(matches!(style(&s).animation, CaptionAnimation::KaraokeHighlight { .. }));
     s.execute("captions.setStyle", json!({"track": "C1", "animation": "none", "highlight": "#00ff00"})).unwrap();
@@ -1051,6 +1051,11 @@ fn set_style_highlight_and_animation_clear_each_other() {
     let before = style(&s);
     assert!(s.execute("captions.setStyle", json!({"track": "C1", "animation": "boxed", "highlight": "#ff0000"})).is_err());
     assert_eq!(style(&s), before, "a refused call changes nothing");
+    // static captions: "none" on its own turns a highlight off too, so no word keeps moving
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "none"})).unwrap();
+    assert_eq!((style(&s).highlight, style(&s).animation), (None, CaptionAnimation::None));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(style(&s), before);
 }
 
 /// The word timings of a caption, as (start, end, word).

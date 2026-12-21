@@ -137,7 +137,7 @@ captions. An Out point or a custom range exports whatever it covers.
 ## Animated captions
 
 Two ways of animating the words of a track, one at a time (`captions.setStyle` turning one on
-turns the other off; a style holding both, from a hand-edited file, draws the animation):
+turns the other off, and `animation` `none` turns both off; a style holding both, from a hand-edited file, draws the animation):
 
 - **Word by word** (`highlight`): the word being spoken is drawn in the highlight colour. With
   word timings it is the word whose timing holds the playhead, so nothing is marked in a pause,

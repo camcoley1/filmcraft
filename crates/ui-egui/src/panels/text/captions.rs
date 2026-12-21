@@ -339,8 +339,9 @@ fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &St
                     CaptionAnimation::WordPop { .. } => tl!("Word Pop"),
                     CaptionAnimation::Boxed { .. } => tl!("Boxed Word"),
                 };
-                let item =
-                    MenuItem::new(label).check(st.animation.name() == a.name()).automation_key(format!("text.captions.style.animation.option.{}", a.name()));
+                // Static is on only when nothing animates: the Word by word highlight does too
+                let on = st.animation.name() == a.name() && (!a.is_none() || st.highlight.is_none());
+                let item = MenuItem::new(label).check(on).automation_key(format!("text.captions.style.animation.option.{}", a.name()));
                 if item.show(ui).ran {
                     actions.push(("captions.setStyle".into(), json!({"track": track, "animation": a.name()})));
                 }
