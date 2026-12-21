@@ -11,6 +11,8 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod aaf_omf;
+#[cfg(feature = "sidecar")]
+pub mod ai;
 pub mod autosave;
 pub mod captions;
 pub mod clip_ops;
@@ -696,6 +698,20 @@ pub struct Session {
     /// open/import/recovery/template). Frontends use it to discard UI state (text edits, IME
     /// owners) that belongs to the replaced document even if item ids are reused.
     pub document_epoch: u64,
+    /// Bumped with `document_epoch` whenever another project replaces this one (New, Open, Close,
+    /// Recover, From Template, Demo): background results started on the old one are not applied
+    /// to the new one, even when it is the same file opened again (AI jobs' `Fingerprint`).
+    pub project_generation: u64,
+    /// The host has a pointer press in progress that Escape may take back: background results
+    /// (AI jobs) wait until it ends instead of landing in the middle of it.
+    pub gesture_in_progress: bool,
+    /// The AI helper client (feature `sidecar`, ADR 0003); `ai.status` / `ai.connect` install the
+    /// real one, tests a fake.
+    #[cfg(feature = "sidecar")]
+    pub sidecar: Option<Arc<dyn filmcraft_sidecar::SidecarClient>>,
+    /// The AI helper handshake and the AI jobs in flight.
+    #[cfg(feature = "sidecar")]
+    pub ai: ai::AiState,
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
@@ -886,6 +902,7 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.project_generation = self.project_generation.wrapping_add(1);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -900,6 +917,12 @@ impl Session {
             revision: 1,
             display_only_revisions: 0,
             document_epoch: 0,
+            project_generation: 0,
+            gesture_in_progress: false,
+            #[cfg(feature = "sidecar")]
+            sidecar: None,
+            #[cfg(feature = "sidecar")]
+            ai: Default::default(),
             demo_epoch: None,
             saved_revision: 1,
             path: None,
@@ -1043,6 +1066,8 @@ impl Session {
     /// Apply worker notifications (call regularly, e.g. once per UI frame). Also applies the
     /// results of finished proxy / ingest jobs, and the reads of files the pool opened anew.
     pub fn poll_persistence(&mut self) {
+        #[cfg(feature = "sidecar")]
+        ai::poll(self);
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
@@ -1673,6 +1698,8 @@ impl Session {
 
     /// Drop dangling references after undo/redo/delete.
     pub fn fix_state(&mut self) {
+        #[cfg(feature = "sidecar")]
+        ai::restamp(self);
         let p = self.project.clone();
         if let Some(m) = self.state.selected_mask {
             let ok =
@@ -2004,6 +2031,8 @@ mod place_items_tests;
 mod presets_tests;
 #[cfg(test)]
 mod previews_tests;
+#[cfg(test)]
+mod project_id_tests;
 #[cfg(test)]
 mod project_manager_tests;
 #[cfg(test)]
