@@ -14,7 +14,7 @@
 //! file, model and options in any project ([`crate::transcript_cache`]); the result lists those
 //! items in `cached`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -86,13 +86,13 @@ fn sequence_speech(s: &Session) -> tx::SequenceSpeech {
     }
 }
 
-/// `words` without the fillers of the recordings they are from.
-fn without_fillers(s: &Session, mut words: Vec<SeqWord>, fillers: &[String]) -> Vec<SeqWord> {
-    let mut known: BTreeMap<ItemId, HashSet<usize>> = BTreeMap::new();
-    words.retain(|w| {
-        let found = known.entry(w.item).or_insert_with(|| s.project.transcripts.get(&w.item).map(|t| tx::filler_words(t, fillers)).unwrap_or_default());
-        !found.contains(&w.index)
-    });
+/// The speech among `words`, which the transcript leaves out, that a cut has to keep: all of it but
+/// the fillers that are a word of their own. A phrase such as "you know" is kept, since what is heard
+/// of it here may be only a part.
+fn speech_to_keep(mut words: Vec<SeqWord>, fillers: &[String]) -> Vec<SeqWord> {
+    let single = fillers.iter().filter(|f| f.split_whitespace().count() == 1);
+    let single: HashSet<String> = single.map(|f| filmcraft_project::transcript::normalize_word(f)).filter(|f| !f.is_empty()).collect();
+    words.retain(|w| !single.contains(&w.normalized()));
     words
 }
 
@@ -1555,7 +1555,7 @@ fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
     let guard = onset_guard_p(p, CMD, s.prefs.media_analysis.onset_guard_ms)?;
     let speech = sequence_speech(s);
     // Cutting a filler on frame boundaries can leave a sliver of it, which is not speech to keep.
-    let trimmed = without_fillers(s, speech.trimmed, &s.prefs.media_analysis.fillers());
+    let trimmed = speech_to_keep(speech.trimmed, &s.prefs.media_analysis.fillers());
     let others: Vec<TimeRange> = speech.hidden.iter().chain(&trimmed).map(SeqWord::range).collect();
     let ranges = tx::find_pauses(&speech.shown, &others, min, keep, guard, s.sequence_rate());
     remove_ranges(s, "Remove Pauses", ranges)
@@ -1577,7 +1577,7 @@ fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
     let hits = tx::find_fillers(&speech.shown, &fillers);
     // A filler another microphone picks up too is not speech to keep.
     speech.hidden.append(&mut speech.trimmed);
-    let others: Vec<TimeRange> = without_fillers(s, speech.hidden, &fillers).iter().map(SeqWord::range).collect();
+    let others: Vec<TimeRange> = speech_to_keep(speech.hidden, &fillers).iter().map(SeqWord::range).collect();
     let ranges = tx::filler_ranges(&speech.shown, &hits, &others, guard, s.sequence_rate());
     remove_ranges(s, "Remove Filler Words", ranges)
 }

@@ -394,26 +394,6 @@ pub const MAX_PHRASE_GAP: Tick = Tick(TICKS_PER_SECOND / 2);
 /// recording, in one clip and one speaker, with no more than [`MAX_PHRASE_GAP`] between them.
 pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Range<usize>> {
     let norm: Vec<String> = words.iter().map(SeqWord::normalized).collect();
-    match_phrases(&norm, fillers, |a, b| {
-        let (a, b) = (&words[a], &words[b]);
-        a.clip == b.clip && a.index + 1 == b.index && a.speaker == b.speaker && b.start - a.end <= MAX_PHRASE_GAP
-    })
-}
-
-/// The words of a recording that are fillers by the rules of [`find_fillers`], whatever clips play
-/// them and whatever part of them is heard.
-pub fn filler_words(t: &Transcript, fillers: &[String]) -> HashSet<usize> {
-    let norm: Vec<String> = t.words.iter().map(|w| filmcraft_project::transcript::normalize_word(&w.text)).collect();
-    let hits = match_phrases(&norm, fillers, |a, b| {
-        let (a, b) = (&t.words[a], &t.words[b]);
-        a.speaker == b.speaker && b.start - a.end <= MAX_PHRASE_GAP
-    });
-    hits.into_iter().flatten().collect()
-}
-
-/// Ranges of `norm` (normalized words) matching one of `fillers`; `joined` says whether the words at
-/// two neighbouring indices can be in one phrase.
-fn match_phrases(norm: &[String], fillers: &[String], joined: impl Fn(usize, usize) -> bool) -> Vec<std::ops::Range<usize>> {
     let mut phrases: Vec<Vec<String>> = fillers
         .iter()
         .map(|f| f.split_whitespace().map(filmcraft_project::transcript::normalize_word).filter(|s| !s.is_empty()).collect::<Vec<_>>())
@@ -421,10 +401,11 @@ fn match_phrases(norm: &[String], fillers: &[String], joined: impl Fn(usize, usi
         .collect();
     // longest phrases first, so "you know" wins over a lone "you"
     phrases.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let joined = |a: &SeqWord, b: &SeqWord| a.clip == b.clip && a.index + 1 == b.index && a.speaker == b.speaker && b.start - a.end <= MAX_PHRASE_GAP;
     let mut out = Vec::new();
     let mut i = 0;
     while i < norm.len() {
-        let hit = phrases.iter().find(|p| norm[i..].starts_with(p.as_slice()) && (i + 1..i + p.len()).all(|k| joined(k - 1, k)));
+        let hit = phrases.iter().find(|p| norm[i..].starts_with(p.as_slice()) && words[i..i + p.len()].windows(2).all(|x| joined(&x[0], &x[1])));
         match hit {
             Some(p) => {
                 out.push(i..i + p.len());

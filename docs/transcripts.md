@@ -96,9 +96,10 @@ Whatever the parameters, the cuts also:
 
 - never cut into a transcribed word on another track, including one the sequence transcript leaves
   out because a higher track's transcript is shown there (a second microphone): a pause has to be
-  silent on every track, and a filler cut keeps clear of every word it would reach. The same filler
-  heard on both microphones is no reason to keep it. The part of a word left at a clip edge counts,
-  unless the word is a filler. Tracks without a transcript can't be checked;
+  silent on every track, and a filler cut keeps clear of every word it would reach. The part of a
+  word left at a clip edge counts too. Only a filler that is a single word (`um`) may be cut there; a
+  phrase filler on a track the transcript leaves out is kept, so a filler under it may stay in.
+  Tracks without a transcript can't be checked;
 - cut through fillers that touch (`um uh`), so no sliver is left between them; fillers apart in time
   are separate cuts;
 - match a phrase filler such as "you know" only when its words follow each other in the
