@@ -736,3 +736,120 @@ async fn mcp_cancel_reaches_a_ready_ai_result_before_it_is_applied() {
     assert!(status.starts_with("stopped; the result was not applied (kept in"), "{status}");
     let _ = std::fs::remove_dir_all(&cache);
 }
+
+/// A small movie with one hard cut (two colour mattes back to back), made and imported through
+/// ordinary commands on the server: (folder, imported item id, saved project path). The session
+/// shows the movie on its own sequence, its clip selected.
+async fn cut_movie_project(m: &FilmcraftMcp, name: &str) -> (std::path::PathBuf, u64, String) {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("filmcraft-mcp-{name}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = m.run("file.newColorMatte", json!({"color": "#d02020", "seconds": 0.75})).await.unwrap()["item"].as_u64().unwrap();
+    let b = m.run("file.newColorMatte", json!({"color": "#2040e0", "seconds": 0.75})).await.unwrap()["item"].as_u64().unwrap();
+    m.run("file.newSequence", json!({"name": "mattes", "width": 64, "height": 36, "fps": 24.0, "fromItems": [a, b]})).await.unwrap();
+    let movie = dir.join("cut.mov");
+    m.run("file.exportMedia", json!({"path": movie.to_string_lossy(), "format": "prores", "wait": true})).await.unwrap();
+    let r = m.run("file.import", json!({"paths": [movie.to_string_lossy()]})).await.unwrap();
+    let item = r["items"][0].as_u64().unwrap();
+    m.run("file.newSequence", json!({"name": "cut", "fromItem": item})).await.unwrap();
+    let clip = headless_session(m).lock().unwrap().active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    m.run("timeline.select", json!({"clips": [clip]})).await.unwrap();
+    let path = dir.join("p.fcproj").to_string_lossy().into_owned();
+    m.run("file.saveAs", json!({"path": path})).await.unwrap();
+    (dir, item, path)
+}
+
+fn has_proxy(m: &FilmcraftMcp, item: u64) -> bool {
+    let s = headless_session(m);
+    let s = s.lock().unwrap();
+    s.project.item(filmcraft_engine::project::ItemId(item)).and_then(|i| i.as_media()).is_some_and(|m| m.proxy.is_some())
+}
+
+fn cut_clips(m: &FilmcraftMcp) -> usize {
+    headless_session(m).lock().unwrap().active_sequence().map_or(0, |q| q.video_tracks[0].items.len())
+}
+
+/// Proxies started with `wait: false` over MCP are attached once the worker is done: `jobs.list`
+/// sees them, and a `file.save` straight after the worker finished saves them. Before, the headless
+/// server never applied them (upstream had no poll for media jobs in headless hosts either).
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_background_proxies_land_through_jobs_list_and_file_save() {
+    let m = FilmcraftMcp::headless(Session::default());
+    let (dir, item, path) = cut_movie_project(&m, "proxies").await;
+    let r = m.run("media.createProxies", json!({"items": [item], "preset": "prores_proxy_half", "wait": false})).await.unwrap();
+    let id = r["job"].as_u64().unwrap();
+    wait_until(&m, "the proxies finishing", |s| job_finished(s, id));
+    assert!(!has_proxy(&m, item), "made, not attached yet");
+    let jobs = m.run("jobs.list", json!({})).await.unwrap();
+    assert!(has_proxy(&m, item), "jobs.list sees the proxy attached: {jobs}");
+
+    assert!(!path.is_empty());
+
+    // a save straight after the worker finished, with no command in between, saves the proxy
+    let (dir2, item, path) = cut_movie_project(&m, "proxies-save").await;
+    let id = m.run("media.createProxies", json!({"items": [item], "preset": "prores_proxy_half", "wait": false})).await.unwrap()["job"].as_u64().unwrap();
+    wait_until(&m, "the second proxies finishing", |s| job_finished(s, id));
+    m.run("file.save", json!({})).await.unwrap();
+    m.run("file.open", json!({"path": path, "force": true})).await.unwrap();
+    assert!(has_proxy(&m, item), "the saved file has the proxy");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+/// A Cancel that reaches the MCP server after the proxies were made but before they are attached
+/// wins: nothing is attached, now, by the next command or in the saved file.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_wins_over_finished_proxies() {
+    let m = FilmcraftMcp::headless(Session::default());
+    let (dir, item, path) = cut_movie_project(&m, "proxies-cancel").await;
+    let r = m.run("media.createProxies", json!({"items": [item], "preset": "prores_proxy_half", "wait": false})).await.unwrap();
+    let id = r["job"].as_u64().unwrap();
+    wait_until(&m, "the proxies finishing", |s| job_finished(s, id));
+    m.run("jobs.cancel", json!({"job": id})).await.unwrap();
+    assert!(!has_proxy(&m, item), "the cancel came first");
+    let jobs = m.run("jobs.list", json!({})).await.unwrap().to_string();
+    assert!(!has_proxy(&m, item), "and the next command attaches nothing");
+    assert!(jobs.contains("not applied"), "the job says so: {jobs}");
+    m.run("file.save", json!({})).await.unwrap();
+    m.run("file.open", json!({"path": path, "force": true})).await.unwrap();
+    assert!(!has_proxy(&m, item), "nor does the saved file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Scene detection started with `wait: false` over MCP: its cut is applied once the worker is
+/// done (`jobs.list` sees it, `file.save` saves it), and a Cancel that arrives first wins.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_background_scene_detection_lands_and_a_cancel_wins() {
+    let m = FilmcraftMcp::headless(Session::default());
+    let (dir, _, path) = cut_movie_project(&m, "scenes").await;
+    let id = m.run("clip.sceneEditDetection", json!({"wait": false})).await.unwrap()["job"].as_u64().unwrap();
+    wait_until(&m, "the detection finishing", |s| job_finished(s, id));
+    assert_eq!(cut_clips(&m), 1, "found, not applied yet");
+    m.run("jobs.list", json!({})).await.unwrap();
+    assert!(cut_clips(&m) > 1, "jobs.list sees the cut");
+    m.run("edit.undo", json!({})).await.unwrap();
+    assert_eq!(cut_clips(&m), 1);
+
+    // a save straight after the worker finished saves the cut
+    let clip = headless_session(&m).lock().unwrap().active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    m.run("timeline.select", json!({"clips": [clip]})).await.unwrap();
+    let id = m.run("clip.sceneEditDetection", json!({"wait": false})).await.unwrap()["job"].as_u64().unwrap();
+    wait_until(&m, "the second detection finishing", |s| job_finished(s, id));
+    m.run("file.save", json!({})).await.unwrap();
+    m.run("file.open", json!({"path": path, "force": true})).await.unwrap();
+    assert!(cut_clips(&m) > 1, "the saved file has the cut");
+    m.run("edit.undo", json!({})).await.ok();
+
+    // and a cancel that arrives after the worker finished wins
+    let (dir2, _, path) = cut_movie_project(&m, "scenes-cancel").await;
+    let id = m.run("clip.sceneEditDetection", json!({"wait": false})).await.unwrap()["job"].as_u64().unwrap();
+    wait_until(&m, "the third detection finishing", |s| job_finished(s, id));
+    m.run("jobs.cancel", json!({"job": id})).await.unwrap();
+    assert_eq!(cut_clips(&m), 1, "the cancel came first");
+    m.run("jobs.list", json!({})).await.unwrap();
+    m.run("file.save", json!({})).await.unwrap();
+    m.run("file.open", json!({"path": path, "force": true})).await.unwrap();
+    assert_eq!(cut_clips(&m), 1, "nothing was applied or saved");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}

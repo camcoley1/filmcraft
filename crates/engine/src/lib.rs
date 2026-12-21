@@ -1197,7 +1197,7 @@ impl Session {
         // A command that replaces the project is not preceded by a poll: a result that arrives
         // just before it is not applied to the project it discards (the next poll stops the job).
         #[cfg(feature = "sidecar")]
-        if self.exec_depth == 0 && !self.ai.jobs.is_empty() && !ai::REPLACES_PROJECT.contains(&id) {
+        if self.exec_depth == 0 && !self.ai.jobs.is_empty() && !REPLACES_PROJECT.contains(&id) {
             if id == "jobs.cancel"
                 && let Some(job) = commands::checked_u64_p(&params, "job")
             {
@@ -1215,6 +1215,22 @@ impl Session {
                 stabilizer::cancel_job(self, job);
             }
             stabilizer::poll(self);
+        }
+        // Likewise finished media copies (proxies, transcodes) and scene detection: a headless host
+        // has no frame loop to apply them, so `jobs.list` would never see them land and `file.save`
+        // would miss them. Not before a command that replaces the project (the copies belong to the
+        // project it discards). A `jobs.cancel` for one reaches it first, also when the job has
+        // already finished: a cancelled job's outputs are never applied.
+        if self.exec_depth == 0 && (!self.media_jobs.is_empty() || !self.scene_jobs.is_empty()) && !REPLACES_PROJECT.contains(&id) {
+            if id == "jobs.cancel"
+                && let Some(job) = commands::checked_u64_p(&params, "job")
+                && (self.media_jobs.iter().any(|pj| pj.job == job) || self.scene_jobs.iter().any(|pj| pj.job == job))
+                && let Some(j) = self.jobs.iter().find(|j| j.id == job)
+            {
+                j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            proxies::poll(self);
+            scene_detect::poll(self);
         }
         // and the reads a project opened started, so its proxies are read once proved current
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {
@@ -1955,6 +1971,12 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
 }
 
 /// Subclips of subclips followed before giving up (real projects nest one or two deep).
+/// Commands that replace the open project (they go through `Session::begin_document`).
+/// [`Session::execute`] does not apply finished background work (AI results, media copies, scene
+/// detection) before them: it belongs to the project they discard.
+pub(crate) const REPLACES_PROJECT: &[&str] =
+    &["file.newProject", "file.newProjectFromTemplate", "file.openDemoProject", "file.open", "file.revert", "file.recover", "file.closeProject"];
+
 const MAX_SUBCLIP_CHAIN: usize = 16;
 
 #[cfg(test)]
@@ -1989,6 +2011,8 @@ mod export_tests;
 mod file_tests;
 #[cfg(test)]
 mod gap_selection_tests;
+#[cfg(test)]
+mod headless_jobs_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]

@@ -733,11 +733,6 @@ pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
     }
 }
 
-/// Commands that replace the open project (they go through `Session::begin_document`, which moves
-/// `project_generation`). [`Session::execute`] does not apply ready results before them.
-pub(crate) const REPLACES_PROJECT: &[&str] =
-    &["file.newProject", "file.newProjectFromTemplate", "file.openDemoProject", "file.open", "file.revert", "file.recover", "file.closeProject"];
-
 /// `jobs.cancel` for an AI job, run by [`Session::execute`] before it applies ready results: a
 /// cancel that reaches the session before the result is applied wins, and the result is kept in
 /// its job folder instead. Any other job id is left alone.

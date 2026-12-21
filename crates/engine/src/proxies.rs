@@ -685,6 +685,18 @@ pub fn poll(s: &mut Session) {
     done.reverse();
     for pj in done {
         let outs = std::mem::take(&mut *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()));
+        // Cancelled before its outputs were applied, while it ran or after it finished: a cancel
+        // wins, nothing is attached or swapped in. The files made stay where they were written.
+        if let Some(job) = s.jobs.iter().find(|j| j.id == pj.job)
+            && job.progress.cancel.load(Ordering::Relaxed)
+        {
+            if !outs.is_empty() {
+                let m = format!("cancelled; {} media cop{} made but not applied", outs.len(), if outs.len() == 1 { "y was" } else { "ies were" });
+                *job.progress.status.lock().unwrap_or_else(|e| e.into_inner()) = m.clone();
+                s.log.push(crate::panels::Level::Warning, "job", m);
+            }
+            continue;
+        }
         if pj.epoch != s.document_epoch {
             // the project was replaced under the job: its ids may now name unrelated items
             if !outs.is_empty() {
