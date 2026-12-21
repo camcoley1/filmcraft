@@ -958,15 +958,14 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
     if jobs.is_empty() {
         return Err(bad("graphics.upgradeCaption", "no such captions"));
     }
-    // A graphic's text layer has no word animation or timings yet: refuse before making anything
-    // rather than drop them with the caption.
+    // A graphic's text layer has no word animation yet: refuse before making anything rather than
+    // drop a visible animation with the caption. Word timings alone do not show (Create Captions
+    // stores them for every caption), so they do not stop the upgrade; undo brings them back.
     for (c, st) in &jobs {
         let lost = if !st.animation.is_none() {
             "its track has a word animation"
         } else if st.highlight.is_some() {
             "its track highlights word by word"
-        } else if !c.words.is_empty() {
-            "it has word timings"
         } else {
             continue;
         };
@@ -1030,7 +1029,8 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
         st.caption_selection.clear();
         Ok(())
     })?;
-    Ok(json!({"clips": clips, "upgraded": jobs.len()}))
+    let timings_dropped = jobs.iter().filter(|(c, _)| !c.words.is_empty()).count();
+    Ok(json!({"clips": clips, "upgraded": jobs.len(), "wordTimingsDropped": timings_dropped}))
 }
 
 fn upgrade_to_source(s: &mut Session, p: &Value) -> Result<Value> {
