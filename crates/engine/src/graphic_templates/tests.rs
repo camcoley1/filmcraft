@@ -852,8 +852,9 @@ fn gesture_edits_of_template_time_and_roll_are_one_undo_step() {
     assert_eq!(s.history.undo.len(), undo + 2);
 }
 
-/// Captions whose word animation, highlight or word timings a graphic would lose are refused,
-/// with the reason, before anything is made; a static caption still upgrades.
+/// Captions whose word animation or highlight a graphic would lose are refused, with the reason,
+/// before anything is made. A static caption upgrades even with stored word timings, as every
+/// caption of Create Captions has them, and one undo brings caption and timings back.
 #[test]
 fn upgrade_caption_refuses_what_a_graphic_would_lose() {
     let mut s = Session::default();
@@ -879,8 +880,11 @@ fn upgrade_caption_refuses_what_a_graphic_would_lose() {
         Ok(())
     })
     .unwrap();
-    refused(&mut s, "word timings");
-    let r = s.execute("graphics.upgradeCaption", json!({"captions": [ids[0]]})).unwrap();
-    assert_eq!(r["upgraded"], 1, "a caption without them upgrades: {r}");
-    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions.len(), 1);
+    let before = s.active_sequence().unwrap().caption_tracks[0].captions.clone();
+    let r = s.execute("graphics.upgradeCaption", json!({"captions": ids})).unwrap();
+    assert_eq!(r["upgraded"], 2, "both static captions upgrade: {r}");
+    assert_eq!(r["wordTimingsDropped"], 1, "the result says which timings are gone: {r}");
+    assert!(s.active_sequence().unwrap().caption_tracks[0].captions.is_empty());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions, before, "one undo restores the word timings");
 }
