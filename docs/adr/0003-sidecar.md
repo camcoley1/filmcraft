@@ -55,9 +55,11 @@ project pinned to Python 3.12). FilmCraft is its client.
    (`ai::start_in_background`) before its first `ai.status`; from then every handshake runs on a
    worker thread and `wait: true` is ignored; jobs always run on their own thread. Agents that want
    to block get it from the automation layer, which runs `ai.*` with `wait` as a polled job
-   (`LONG_COMMANDS`), as it does exports; a headless host applies finished results each time it
-   takes the session (`Session::poll_persistence` before every command), as the app does every
-   frame. The CLI and tests may block. A waited job whose result is held by a gesture replies
+   (`LONG_COMMANDS`), as it does exports; every host applies finished results before each
+   command it runs (`Session::execute` polls AI jobs, as it polls mask tracking, stabilisation and
+   transcription), so the CLI, MCP and the control channel finish background jobs too, and the app
+   also applies them every frame. A `jobs.cancel` for an AI job is applied before any ready result
+   is, so a cancel that reaches the session first always wins. The CLI and tests may block. A waited job whose result is held by a gesture replies
    `{"applied": false, "pending": true}`.
 6. **Bounded, cancellable jobs.** Every job runs as an engine `Job`: progress 0 to 1 in the Events
    panel and `jobs.list`, cancelled by `jobs.cancel` (the helper is told to stop). The client caps

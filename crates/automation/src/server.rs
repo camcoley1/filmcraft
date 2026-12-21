@@ -275,11 +275,6 @@ impl FilmcraftMcp {
                 tokio::task::spawn_blocking(move || {
                     // A command that panicked earlier poisoned the lock; the session is still usable.
                     let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
-                    // what the app does every frame: finished background jobs (AI results,
-                    // scene detection, proxies) are applied before the command sees the session,
-                    // so a polled `jobs.list` reports an AI job finished once its result is in
-                    #[cfg(feature = "sidecar")]
-                    g.poll_persistence();
                     g.execute(&id, params).map_err(AutomationError::from)
                 })
                 .await

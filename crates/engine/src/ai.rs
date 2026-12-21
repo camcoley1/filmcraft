@@ -733,10 +733,28 @@ pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
     }
 }
 
+/// Commands that replace the open project (they go through `Session::begin_document`, which moves
+/// `project_generation`). [`Session::execute`] does not apply ready results before them.
+pub(crate) const REPLACES_PROJECT: &[&str] =
+    &["file.newProject", "file.newProjectFromTemplate", "file.openDemoProject", "file.open", "file.revert", "file.recover", "file.closeProject"];
+
+/// `jobs.cancel` for an AI job, run by [`Session::execute`] before it applies ready results: a
+/// cancel that reaches the session before the result is applied wins, and the result is kept in
+/// its job folder instead. Any other job id is left alone.
+pub(crate) fn cancel_job(s: &Session, id: u64) {
+    if s.ai.jobs.iter().any(|pj| pj.job == id)
+        && let Some(j) = s.jobs.iter().find(|j| j.id == id)
+    {
+        j.progress.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Apply results that are ready, one undo step each, and finish their jobs; a result whose
 /// fingerprint no longer holds fails its job with the reason. Results wait while a gesture or a
 /// dynamic trim is in progress. Jobs of a project that was replaced are cancelled. Called once
-/// per UI frame from [`Session::poll_persistence`] and after `wait` runs.
+/// per UI frame from [`Session::poll_persistence`], before each outermost command in
+/// [`Session::execute`] (so headless hosts, the CLI and MCP finish background jobs), and after
+/// `wait` runs.
 pub fn poll(s: &mut Session) {
     poll_probe(s);
     if s.ai.background && s.ai.probe.is_none() && s.ai.last_probe.is_some_and(|t| t.elapsed() >= REPROBE) {

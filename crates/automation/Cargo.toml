@@ -32,5 +32,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"
 
 [dev-dependencies]
+# a recogniser for the transcription tests (no model download)
+craft-asr = { workspace = true }
 # the scripted AI helper for the `sidecar` feature's tests
 filmcraft-sidecar = { workspace = true, features = ["fake"] }

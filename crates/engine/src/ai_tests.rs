@@ -802,3 +802,55 @@ fn feature_states_reach_status_and_reasons() {
     assert!(why.contains("stems is unavailable in the AI helper") && why.contains("convert_spleeter"), "{why}");
     assert!(super::helper_ready(&f.s, "reframe").is_ok(), "offered: the job downloads the model");
 }
+
+/// A host without a frame loop (the command line tool, a script) finishes a background job through
+/// ordinary commands: `jobs.list` sees it finish once its result is in, and `file.save` saves the
+/// result. A held gesture still holds the result back. Nothing here calls `ai::poll`.
+#[test]
+fn a_background_job_finishes_through_ordinary_commands() {
+    let mut f = fixture("commands", Script { steps: 3, ..Default::default() });
+    let before = markers(&f.s);
+    let id = job_of(&f.s.execute("ai.echo", json!({"wait": false})).unwrap());
+    ready(&f.s, id);
+    f.s.gesture_in_progress = true;
+    f.s.execute("jobs.list", json!({})).unwrap();
+    assert_eq!(markers(&f.s), before, "a held gesture holds the result back");
+    f.s.gesture_in_progress = false;
+    let t0 = std::time::Instant::now();
+    loop {
+        let jobs = f.s.execute("jobs.list", json!({})).unwrap();
+        let job = jobs.as_array().unwrap().iter().find(|j| j["id"] == json!(id)).cloned().unwrap_or_default();
+        if job["finished"] == json!(true) {
+            assert!(job["result"].get("error").is_none(), "{job}");
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "job {id} never finished: {job}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(markers(&f.s), before + 1, "the result is in once the job is finished");
+    let dir = cache_dir("commands-proj");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("saved.fcproj");
+    f.s.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+    f.s.execute("file.newProject", json!({"name": "Other", "force": true})).unwrap();
+    f.s.execute("file.open", json!({"path": path.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(markers(&f.s), before + 1, "the saved file has the result");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same through `file.save` right after the result came in: the save itself applies it first.
+#[test]
+fn a_save_right_after_a_result_arrives_saves_it() {
+    let mut f = fixture("save", Script::default());
+    let dir = cache_dir("save-proj");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("saved.fcproj");
+    f.s.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+    let before = markers(&f.s);
+    let id = job_of(&f.s.execute("ai.echo", json!({"wait": false})).unwrap());
+    ready(&f.s, id);
+    f.s.execute("file.save", json!({})).unwrap();
+    f.s.execute("file.open", json!({"path": path.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(markers(&f.s), before + 1, "the saved file has the result");
+    let _ = std::fs::remove_dir_all(&dir);
+}

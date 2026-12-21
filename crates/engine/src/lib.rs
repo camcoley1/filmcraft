@@ -1189,6 +1189,22 @@ impl Session {
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
             masks::poll(self);
         }
+        // Likewise, finished AI jobs are applied before the next headless command, so a polled
+        // `jobs.list` sees them finish and `file.save` saves their result. A `jobs.cancel` for an
+        // AI job reaches it first: a result that is ready but not applied is then kept, not applied.
+        // The desktop app gets the same, and its held-gesture rule still holds: `ai::poll` never
+        // applies while a gesture or dynamic trim is in progress, and never waits on the helper.
+        // A command that replaces the project is not preceded by a poll: a result that arrives
+        // just before it is not applied to the project it discards (the next poll stops the job).
+        #[cfg(feature = "sidecar")]
+        if self.exec_depth == 0 && !self.ai.jobs.is_empty() && !ai::REPLACES_PROJECT.contains(&id) {
+            if id == "jobs.cancel"
+                && let Some(job) = commands::checked_u64_p(&params, "job")
+            {
+                ai::cancel_job(self, job);
+            }
+            ai::poll(self);
+        }
         // Likewise, a finished Warp Stabilizer analysis is saved into the project before the
         // next headless command (e.g. `jobs.list`, then `file.save`), not only on a UI frame.
         if self.exec_depth == 0 && !self.stabilizer_jobs.is_empty() {
