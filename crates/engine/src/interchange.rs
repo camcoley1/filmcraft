@@ -131,6 +131,13 @@ fn import_in(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Opt
             .collect(),
         None => Vec::new(),
     };
+    // Rejected media are offline in the project itself, so no later open (playback, a reopened
+    // project) reads the file the containment refused.
+    for id in &escaping {
+        if let Some(m) = fragment.project.item_mut(*id).and_then(|i| i.as_media_mut()) {
+            m.offline = true;
+        }
+    }
     crate::doc_path::absolutize(&mut fragment.project, Some(path), crate::doc_path::FindMedia::of(s));
     let escaped: std::collections::HashSet<String> = escaping
         .iter()

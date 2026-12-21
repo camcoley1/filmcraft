@@ -692,7 +692,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let mut walk_errors = Vec::new();
     let mut budget = FOLDER_IMPORT_MAX_FOLDERS;
     for path in paths {
-        let is_dir = matches!(s.services.list_entries(&path), Some(Ok(_))) && kind_of(&path).is_none();
+        // a document (a bundle folder too) is classified by name first, so it is never listed whole here
+        let is_dir = kind_of(&path).is_none() && matches!(s.services.list_entries(&path), Some(Ok(_)));
         if !is_dir {
             if include_projects || !crate::project_import::is_project_file(&path) {
                 files.push(path);

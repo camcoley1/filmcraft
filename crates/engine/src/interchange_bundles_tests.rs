@@ -272,6 +272,73 @@ fn library_walk_limits_are_reported() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The filesystem, recording every path whose content is opened or read, and every uncapped
+/// folder listing.
+#[derive(Default)]
+struct Opens {
+    read: std::sync::Mutex<Vec<String>>,
+    listed: std::sync::Mutex<Vec<String>>,
+}
+impl Opens {
+    fn note(&self, path: &str) {
+        self.read.lock().unwrap().push(path.to_string());
+    }
+}
+impl crate::Services for Opens {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.note(path);
+        crate::FsServices.read_file(path)
+    }
+    fn read_file_bounded(&self, path: &str, max: u64) -> std::io::Result<Vec<u8>> {
+        self.note(path);
+        crate::FsServices.read_file_bounded(path, max)
+    }
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        self.note(path);
+        crate::FsServices.read_range(path, offset, len)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        self.note(path);
+        crate::FsServices.reader(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file_new(path, data)
+    }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        crate::FsServices.file_size(path)
+    }
+    fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
+        self.listed.lock().unwrap().push(dir.to_string());
+        crate::FsServices.list_dir(dir)
+    }
+    fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<crate::media_browser::DirEntry>>> {
+        self.listed.lock().unwrap().push(dir.to_string());
+        crate::FsServices.list_entries(dir)
+    }
+    fn list_entries_capped(&self, dir: &str, max: usize) -> std::io::Result<(Vec<crate::media_browser::DirEntry>, bool)> {
+        crate::FsServices.list_entries_capped(dir, max)
+    }
+    fn canonical_path(&self, path: &str) -> std::io::Result<String> {
+        crate::FsServices.canonical_path(path)
+    }
+}
+
+#[test]
+fn a_bundle_dropped_on_the_media_browser_is_never_listed_whole() {
+    let d = tmp_dir("fcpxmld-drop-listing");
+    let b = bundle(&d, "Cut.fcpxmld", "media/a.mov");
+    let opens = std::sync::Arc::new(Opens::default());
+    let mut s = Session::new(opens.clone());
+    let r = s.execute("mediaBrowser.import", json!({"paths": [text(&b)]})).unwrap();
+    assert_eq!(r["sequences"].as_array().map(Vec::len), Some(1), "{r}");
+    let listed = opens.listed.lock().unwrap();
+    assert!(!listed.iter().any(|p| std::path::Path::new(p).starts_with(&b)), "listed uncapped: {listed:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[cfg(unix)]
 mod links {
     use super::*;
@@ -310,6 +377,39 @@ mod links {
             assert!(reports(&r).iter().any(|n| n.contains("resolve outside")), "{src}: {r}");
         }
         assert_eq!(linked(&run(&text(&movie))), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn media_refused_by_the_bundle_stay_offline_through_playback_and_a_reopen() {
+        let d = tmp_dir("fcpxmld-escape-open");
+        let movie = d.join("secret.mov");
+        make_movie(&movie, filmcraft_media::DemoScene::Aurora, 160, 90, 12);
+        let b = d.join("Cut.fcpxmld");
+        std::fs::create_dir_all(b.join("media")).unwrap();
+        symlink(&movie, b.join("media/linked.mov")).unwrap();
+        let project = text(&d.join("saved.fcproj"));
+        for src in ["../secret.mov", "media/linked.mov"] {
+            std::fs::write(b.join("Info.fcpxml"), fcpxml(src)).unwrap();
+            let opens = std::sync::Arc::new(Opens::default());
+            let mut s = Session::new(opens.clone());
+            s.execute("file.import", json!({"paths": [text(&b)]})).unwrap();
+            // ask for every media item's picture, as playback does, then save and reopen and ask again
+            let open_all = |s: &Session| {
+                let ids: Vec<ItemId> = s.project.items.values().filter(|i| i.as_media().is_some()).map(|i| i.id).collect();
+                assert!(!ids.is_empty());
+                for id in ids {
+                    assert!(s.project.item(id).and_then(|i| i.as_media()).is_some_and(|m| m.offline), "{src}: item {id:?} is offline");
+                    let _ = s.media.source_for(&s.project, id, &*s.services);
+                }
+            };
+            open_all(&s);
+            s.execute("file.saveAs", json!({"path": project})).unwrap();
+            s.execute("file.open", json!({"path": project, "force": true})).unwrap();
+            open_all(&s);
+            let read = opens.read.lock().unwrap();
+            assert!(!read.iter().any(|p| p.ends_with("secret.mov") || p.ends_with("linked.mov")), "{src}: opened {read:?}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
