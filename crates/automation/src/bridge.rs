@@ -92,7 +92,7 @@ impl BridgeClient {
             }
         };
         if let Some(e) = result.get("error").and_then(Value::as_str) {
-            return Err(AutomationError::App(format!("export failed: {e}")));
+            return Err(AutomationError::App(crate::long_job::failed(id, e)));
         }
         if let Some(o) = start.as_object_mut() {
             o.insert("result".into(), result);

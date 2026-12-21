@@ -729,6 +729,8 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").unwrap_or("Untitled").to_string();
     proj.name = name.clone();
     proj.root.name = name;
+    // a project made from a template is a new project: its AI cache is its own
+    proj.id.clear();
     s.project = std::sync::Arc::new(proj);
     s.begin_document();
     s.history = Default::default();

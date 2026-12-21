@@ -4046,7 +4046,9 @@ version = "0.21.1"
 dependencies = [
  "base64 0.23.1",
  "craft",
+ "craft-asr",
  "filmcraft-engine",
+ "filmcraft-sidecar",
  "filmcraft-time",
  "image",
  "rmcp",
@@ -4202,6 +4204,7 @@ dependencies = [
  "filmcraft-project",
  "filmcraft-render",
  "filmcraft-scopes",
+ "filmcraft-sidecar",
  "filmcraft-testkit",
  "filmcraft-text",
  "filmcraft-time",
@@ -4479,6 +4482,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-sidecar"
+version = "0.21.1"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "filmcraft-testkit"
 version = "0.21.1"
 dependencies = [
@@ -4570,6 +4583,7 @@ dependencies = [
  "filmcraft-project",
  "filmcraft-render",
  "filmcraft-scopes",
+ "filmcraft-sidecar",
  "filmcraft-testkit",
  "filmcraft-text",
  "filmcraft-time",

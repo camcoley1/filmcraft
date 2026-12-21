@@ -381,6 +381,12 @@ impl FilmcraftApp {
     fn logic_background(&mut self, ctx: &egui::Context, now: f64) {
         self.frames.set_context(ctx);
         self.frames.pump(std::time::Duration::from_millis(if self.playback.playing { 24 } else { 40 }));
+        // AI results (feature `sidecar`) wait while a pointer press is in progress: Escape may
+        // still take back what the press did, and a result must not land inside that
+        #[cfg(feature = "sidecar")]
+        {
+            self.session.gesture_in_progress = ctx.input(|i| i.pointer.any_down());
+        }
         self.session.poll_persistence();
         panels::trim_monitor::advance_at(self, now);
         if self.session.trim_play.active() {

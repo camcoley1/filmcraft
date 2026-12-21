@@ -17,6 +17,8 @@ whisper = ["craft-asr/candle"]
 speech-download = ["craft-asr/download"]
 # Natural voices for Text to Speech: Kokoro-82M on candle (CPU) and their download.
 neural-voices = ["filmcraft-tts/kokoro", "filmcraft-tts/download", "speech-download"]
+# The connection to the optional local AI helper (`ai.*` commands, ADR 0003). Off by default.
+sidecar = ["dep:filmcraft-sidecar"]
 
 [dependencies]
 # `control`: the agent settings saved in the preferences (`integrations`); no UI and no network, every target.
@@ -52,6 +54,7 @@ craft-wordmodel = { workspace = true }
 craft-xml = { workspace = true }
 craft-zip = { workspace = true }
 web-time = "1"
+filmcraft-sidecar = { workspace = true, optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "gif"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -59,6 +62,8 @@ dirs = "7"
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
+# the scripted AI helper for the `sidecar` feature's tests
+filmcraft-sidecar = { workspace = true, features = ["fake"] }
 tempfile = "3"
 filmcraft-audio-dsp = { workspace = true, features = ["test-util"] }
 rayon = { workspace = true }

@@ -16,7 +16,19 @@ use serde_json::{Value, json};
 use crate::server::FilmcraftMcp;
 
 /// Engine commands that block until a render is written when called with `wait: true`.
+#[cfg(not(feature = "sidecar"))]
 pub const LONG_COMMANDS: &[&str] = &["file.exportMedia"];
+
+/// Engine commands that block until a render is written (or an AI job's result is applied) when
+/// called with `wait: true`: run as a job instead, so neither the app's UI thread nor the session
+/// lock is held for the whole job. The AI jobs come with the engine's `sidecar` feature.
+#[cfg(feature = "sidecar")]
+pub const LONG_COMMANDS: &[&str] = &["file.exportMedia", "ai.echo"];
+
+/// The error of a long call that failed (exports keep their established wording).
+pub fn failed(id: &str, e: &str) -> String {
+    if id == "file.exportMedia" { format!("export failed: {e}") } else { format!("{id} failed: {e}") }
+}
 
 /// How often the job is polled (and at most how often progress is reported).
 const POLL: Duration = Duration::from_millis(100);
@@ -81,7 +93,7 @@ impl FilmcraftMcp {
                 let offline = state.as_ref().and_then(|j| j.get("offlineMedia").cloned());
                 let result = state.map(|j| j["result"].clone()).unwrap_or(Value::Null);
                 if let Some(e) = result.get("error").and_then(Value::as_str) {
-                    return CallToolResult::error(vec![Content::text(format!("export failed: {e}"))]);
+                    return CallToolResult::error(vec![Content::text(failed(id, e))]);
                 }
                 let mut out = start;
                 if let Some(o) = out.as_object_mut() {
@@ -105,7 +117,10 @@ impl FilmcraftMcp {
             }
             tokio::time::sleep(POLL).await;
         }
-        remove_partial(&out, started);
+        // an export's partial file; an AI job leaves its folder to the engine's cache
+        if id == "file.exportMedia" {
+            remove_partial(&out, started);
+        }
         CallToolResult::error(vec![Content::text("cancelled")])
     }
 

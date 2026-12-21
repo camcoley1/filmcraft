@@ -592,3 +592,147 @@ async fn agent_folders_names_the_saved_folders_and_that_they_are_not_enforced() 
     assert_eq!(v["write_folder"], json!(dir.path().join("Agents").to_string_lossy()), "an empty setting is the default agent folder");
     assert_eq!(v["confined"], json!(false));
 }
+
+/// Headless MCP runs `ai.*` with `wait: true` as a polled job (`LONG_COMMANDS`); the headless
+/// backend applies finished AI results when it next takes the session, so the call returns with
+/// the result applied instead of polling forever.
+#[cfg(feature = "sidecar")]
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_ai_wait_completes_and_applies() {
+    use filmcraft_sidecar::fake::{FakeHelper, Script};
+    let helper = FakeHelper::start(Script { steps: 3, ..Default::default() }).unwrap();
+    let mut s = demo();
+    let cache = std::env::temp_dir().join(format!("filmcraft-mcp-ai-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    s.ai.cache_root = Some(cache.clone());
+    s.ai.token = Some("test".into());
+    s.ai.limits.poll_interval = std::time::Duration::from_millis(5);
+    s.execute("ai.connect", json!({"port": helper.port()})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.state.selection = vec![clip];
+    let markers = s.active_sequence().unwrap().markers.len();
+    let mut c = Client::start(s);
+    c.init().await;
+    let call = async {
+        let r = c.call(1, "command_run", json!({"id": "ai.echo", "params": {"wait": true}})).await;
+        let m = c.call(2, "command_run", json!({"id": "sequence.inspect", "params": {}})).await;
+        (r, m)
+    };
+    let (r, m) = tokio::time::timeout(std::time::Duration::from_secs(20), call).await.expect("ai.echo with wait never returned");
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("\"job\""), "{text}");
+    assert_eq!(helper.started().len(), 1);
+    let seq: Value = serde_json::from_str(m["result"]["content"][0]["text"].as_str().unwrap_or("null")).unwrap_or_default();
+    let names: Vec<&str> = seq["markers"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str()).collect();
+    assert_eq!(names.len(), markers + 1, "the result was applied: {names:?}");
+    assert!(names.contains(&"AI Echo"), "{names:?}");
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// The headless session behind `m`, for tests that wait on a background job without running a
+/// command (a command would apply the job's result).
+fn headless_session(m: &FilmcraftMcp) -> Arc<Mutex<Session>> {
+    match &*m.backend {
+        Backend::Headless(s) => s.clone(),
+        _ => panic!("not a headless server"),
+    }
+}
+
+/// Wait (bounded) until `ready` holds for the session behind `m`, taking the lock only to look.
+fn wait_until(m: &FilmcraftMcp, what: &str, ready: impl Fn(&Session) -> bool) {
+    let s = headless_session(m);
+    let t0 = std::time::Instant::now();
+    while !ready(&s.lock().unwrap()) {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(60), "{what} never happened");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn job_finished(s: &Session, id: u64) -> bool {
+    s.jobs.iter().find(|j| j.id == id).is_some_and(|j| j.progress.finished.load(std::sync::atomic::Ordering::Acquire))
+}
+
+/// A job's status line (the AI test reads why its job stopped).
+#[cfg(feature = "sidecar")]
+fn job_status(s: &Session, id: u64) -> String {
+    s.jobs.iter().find(|j| j.id == id).map(|j| j.progress.status.lock().unwrap().clone()).unwrap_or_default()
+}
+
+/// A Cancel that reaches the MCP server while a background transcription's result is ready but not
+/// yet stored wins: nothing is stored, now or by the next command (the server used to poll every
+/// background job before running `jobs.cancel`).
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_reaches_a_finished_transcription_before_it_is_stored() {
+    use filmcraft_engine::project::{Transcript, Word};
+    use filmcraft_engine::time::Tick;
+    let mut s = demo();
+    let a = &s.active_sequence().unwrap().audio_tracks[0].items[0];
+    let (item, sin) = (a.item, a.source_in);
+    let mut t = Transcript { language: "en".into(), ..Default::default() };
+    t.words.push(Word::new("Hello", sin + Tick::from_seconds_f64(0.2), sin + Tick::from_seconds_f64(0.5)));
+    t.normalize();
+    let transcript = filmcraft_engine::transcript::to_asr(t);
+    s.transcriber = Some(Arc::new(craft_asr::transcribe::FixedTranscriber { transcript, id: "fixed".into() }));
+    let m = FilmcraftMcp::headless(s);
+    let r = m.run("transcript.generate", json!({"items": [item.0], "wait": false})).await.unwrap();
+    let id = r["job"].as_u64().unwrap();
+    wait_until(&m, "the transcription finishing", |s| job_finished(s, id));
+    assert!(!headless_session(&m).lock().unwrap().project.transcripts.contains_key(&item), "ready, not stored yet");
+    m.run("jobs.cancel", json!({"job": id})).await.unwrap();
+    let stored = |m: &FilmcraftMcp| headless_session(m).lock().unwrap().project.transcripts.contains_key(&item);
+    assert!(!stored(&m), "the cancel came first");
+    let jobs = m.run("jobs.list", json!({})).await.unwrap().to_string();
+    assert!(!stored(&m), "and the next command stores nothing");
+    assert!(jobs.contains("nothing was stored"), "{jobs}");
+}
+
+/// The same for a Warp Stabilizer analysis: a Cancel that reaches the MCP server after the
+/// analysis finished but before it is saved into the effect wins.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_reaches_a_finished_stabilizer_analysis_before_it_is_saved() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "warp_stabilizer"})).unwrap();
+    let m = FilmcraftMcp::headless(s);
+    let r = m.run("effects.stabilize", json!({"clip": clip.0, "wait": false})).await.unwrap();
+    let (id, idx) = (r["job"].as_u64().unwrap(), r["effect"].as_u64().unwrap() as usize);
+    let analysed =
+        |s: &Session| s.active_sequence().and_then(|q| q.find_item(clip)).and_then(|(_, it)| it.effects.get(idx)).is_some_and(|e| e.analysis.is_some());
+    wait_until(&m, "the analysis finishing", |s| job_finished(s, id));
+    assert!(!analysed(&headless_session(&m).lock().unwrap()), "ready, not saved yet");
+    m.run("jobs.cancel", json!({"job": id})).await.unwrap();
+    assert!(!analysed(&headless_session(&m).lock().unwrap()), "the cancel came first");
+    m.run("jobs.list", json!({})).await.unwrap();
+    assert!(!analysed(&headless_session(&m).lock().unwrap()), "and the next command saves nothing");
+}
+
+/// A Cancel that reaches the MCP server while an AI job's result is ready but not yet applied
+/// wins: the result is kept in its folder, the project is unchanged, and the job says so.
+#[cfg(feature = "sidecar")]
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_reaches_a_ready_ai_result_before_it_is_applied() {
+    use filmcraft_sidecar::fake::{FakeHelper, Script};
+    let helper = FakeHelper::start(Script::default()).unwrap();
+    let mut s = demo();
+    let cache = std::env::temp_dir().join(format!("filmcraft-mcp-ai-cancel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    s.ai.cache_root = Some(cache.clone());
+    s.ai.token = Some("test".into());
+    s.ai.limits.poll_interval = std::time::Duration::from_millis(5);
+    s.execute("ai.connect", json!({"port": helper.port()})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.state.selection = vec![clip];
+    let markers = s.active_sequence().unwrap().markers.len();
+    let m = FilmcraftMcp::headless(s);
+    let id = m.run("ai.echo", json!({"wait": false})).await.unwrap()["job"].as_u64().unwrap();
+    wait_until(&m, "the AI result arriving", |s| s.ai.jobs.iter().any(|j| j.job == id && j.outcome.lock().unwrap().is_some()));
+    m.run("jobs.cancel", json!({"job": id})).await.unwrap();
+    let count = |m: &FilmcraftMcp| headless_session(m).lock().unwrap().active_sequence().unwrap().markers.len();
+    assert_eq!(count(&m), markers, "the cancel came first");
+    m.run("jobs.list", json!({})).await.unwrap();
+    assert_eq!(count(&m), markers, "and the next command applies nothing");
+    let status = job_status(&headless_session(&m).lock().unwrap(), id);
+    assert!(status.starts_with("stopped; the result was not applied (kept in"), "{status}");
+    let _ = std::fs::remove_dir_all(&cache);
+}
