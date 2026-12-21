@@ -9,6 +9,12 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# AI jobs (`ai.*`, the engine's `sidecar` feature) as polled long jobs, and the headless session
+# applying their results.
+sidecar = ["filmcraft-engine/sidecar"]
+
 [dependencies]
 # The open window through the ArtCraft Launcher's switch (`control-agents`: the connection file, the switch and the
 # shared live client) and the control channel's challenge handshake (`automation`).
@@ -24,3 +30,7 @@ base64 = "0.23"
 schemars = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"
+
+[dev-dependencies]
+# the scripted AI helper for the `sidecar` feature's tests
+filmcraft-sidecar = { workspace = true, features = ["fake"] }

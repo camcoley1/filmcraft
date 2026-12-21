@@ -562,6 +562,16 @@ impl OsRequests {
 /// Creates the app once eframe has its window and graphics device; sets `created` when it runs,
 /// and confirms the graphics mode once two frames have painted. The files the OS asked to open by
 /// then open like the ones on the command line.
+/// AI helper (feature `sidecar`): the session lives on the UI thread, so background mode is on
+/// before the first handshake, which (like every later one) runs on a worker; a helper already
+/// running enables the AI commands.
+#[cfg(feature = "sidecar")]
+fn start_ai_helper(session: &mut Session) {
+    if let Err(e) = filmcraft_engine::ai::start_in_background(session) {
+        log::warn!("{e}");
+    }
+}
+
 fn app_creator(
     launch: Launch,
     graphics: Arc<Mutex<Start>>,
@@ -621,6 +631,8 @@ fn app_creator(
         }
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
+        #[cfg(feature = "sidecar")]
+        start_ai_helper(&mut session);
         let launch_files = os_requests.launch_files(&cc.egui_ctx);
         // a window that takes control input only takes no files from outside
         if !control_input_only {

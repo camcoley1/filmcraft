@@ -9,6 +9,12 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# The AI helper connection (`ai.*`, Clip ▸ AI ▸ Connect AI Helper) from the engine's `sidecar`
+# feature; AI results wait while a pointer press is in progress.
+sidecar = ["filmcraft-engine/sidecar"]
+
 [dependencies]
 craft-preview-policy = { workspace = true }
 # The framework, through its one facade at the workspace's one rev: each feature is a framework
@@ -79,6 +85,8 @@ sys-locale = "0.3.2"
 
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
+# the scripted AI helper for the `sidecar` feature's tests
+filmcraft-sidecar = { workspace = true, features = ["fake"] }
 craft-asr = { workspace = true }
 pollster = "1"
 filmcraft-audio-dsp = { workspace = true, features = ["test-util"] }

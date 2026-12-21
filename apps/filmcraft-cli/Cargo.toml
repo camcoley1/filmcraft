@@ -17,6 +17,9 @@ path = "src/main.rs"
 default = ["whisper"]
 # Speech-to-text (Text panel ▸ Transcribe) with Whisper on the CPU, and model downloads.
 whisper = ["filmcraft-engine/whisper", "filmcraft-engine/speech-download"]
+# The connection to the optional local AI helper (`craft-ai` from craft-suite; Clip ▸ AI ▸ Connect
+# AI Helper; ADR 0003). Off by default.
+sidecar = ["filmcraft-engine/sidecar", "filmcraft-automation/sidecar"]
 
 [dependencies]
 filmcraft-engine = { workspace = true }
