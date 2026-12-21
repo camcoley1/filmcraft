@@ -13,9 +13,11 @@ version 2; version 1 projects open with no caption tracks).
   nearest weight when the family has no face of that name), font size (pixels at 1080 lines, scaled to the frame), text colour, background box and its colour,
   outline width and colour, alignment (left/centre/right), position (top/middle/bottom) and
   margin (a fraction of the frame height, default 0.08; `captions.setStyle` clamps it to 0–0.45),
-  line spacing.
+  line spacing, a highlight colour and a word animation (both off by default; see
+  [Animated captions](#animated-captions)).
 - **Caption**: in/out in exact `Tick`s, text (lines separated by `\n`; `<i>`, `<b>`, `<u>` kept
-  as written), optional speaker, and the WebVTT cue id and cue settings, kept for round trips.
+  as written), optional speaker, the WebVTT cue id and cue settings, kept for round trips, and
+  optional **word timings** (`words`: start, duration and text of each word, in sequence ticks).
   Captions on a track never overlap.
 
 ## Files
@@ -84,10 +86,10 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 | `edit.copy` / `edit.cut` / `edit.paste` / `edit.pasteInsert` | ⌘C / ⌘X / ⌘V / ⇧⌘V with only captions selected | captions paste at the playhead on the tracks they came from, overwriting (Paste Insert pushes later captions on); Paste places whichever of clips or captions was copied last |
 | `captions.select`, `captions.goTo` | click / number button | `captions`, `add` / `caption` |
 | `captions.setTrack` | caption track header (eye, lock) | `track`, `name`, `format`, `language`, `enabled`, `locked`, `syncLock` |
-| `captions.setStyle` | Text panel style strip | `track`, `font`, `fontStyle`, `size`, `color`, `background`, `backgroundColor`, `outline`, `outlineColor`, `align`, `anchor`, `margin`, `lineSpacing`, `reset` |
+| `captions.setStyle` | Text panel style strip | `track`, `font`, `fontStyle`, `size`, `color`, `background`, `backgroundColor`, `outline`, `outlineColor`, `align`, `anchor`, `margin`, `lineSpacing`, `highlight` (`#rrggbb[aa]` or `none`), `animation` (`none`/`karaoke`/`pop`/`boxed`), `highlightColor` (karaoke), `popScale` (pop, 0.5–3), `boxColor` and `boxPad` (boxed, pixels at 1080 lines, 0–200), `safeArea` (`top`/`middle`/`bottom`), `reset` |
 | `captions.deleteTrack` | | `track` |
 | `captions.import` / `captions.export` | File ▸ Export ▸ Captions… | `path`; import: `name`, `language` (default: the file's TTML `xml:lang`, else `en`); export: `format`, `track`, `dropFrame`, `everyFrame` (MCC). TTML and DFXP exports write the track's language as `xml:lang` |
-| `captions.list` | (query) | `track` — tracks, styles and captions with timecodes (a `track` that names no caption track is an error) |
+| `captions.list` | (query) | `track`: tracks, styles (with `highlight`, and `animation` with its parameters in `captions.setStyle` names) and captions with timecodes and their word-timing count `words` (a `track` that names no caption track is an error) |
 
 Tracks are addressed by id or `"C1"`, `"C2"`… (top first). Edits are limited by neighbouring
 captions and a one-frame minimum. Sync-locked caption tracks follow insert, extract, ripple delete and ripple trim
@@ -104,7 +106,8 @@ also splits captions.
 - **Text panel ▸ Captions**: search, track picker (also creates tracks of each format), add /
   split / merge / delete / export buttons, the list of segments with editable in/out timecodes
   and text (committed when the field loses focus), and the track style strip (font, font style, size, colour, box,
-  alignment, position). The list keeps the caption under the playhead in view (centred as the
+  Word by word and its highlight colour, alignment, position; the strip's Style menu has the Word
+  Animation and 9:16 Safe Area submenus). The list keeps the caption under the playhead in view (centred as the
   playhead reaches it, not while a field is being edited). Automation ids: `text.tab.Captions`, `text.captions.add|split|merge|delete|export|search|track`,
   `text.captions.<id>.in|out|text|goto|row`, `text.captions.style.*`.
 
@@ -130,3 +133,53 @@ clip: captions that run past it are cut there instead of adding black frames, an
 sidecar stops at the same point. Where no clip is left after the export's start (a sequence with
 only captions, or an In point placed in the captions past the last clip), it ends with the
 captions. An Out point or a custom range exports whatever it covers.
+
+## Animated captions
+
+Two ways of animating the words of a track, one at a time (`captions.setStyle` turning one on
+turns the other off, and `animation` `none` turns both off; a style holding both, from a hand-edited file, draws the animation):
+
+- **Word by word** (`highlight`): the word being spoken is drawn in the highlight colour. With
+  word timings it is the word whose timing holds the playhead, so nothing is marked in a pause,
+  before the first word or after the last, and of a word written twice only the occurrence being
+  spoken is marked. Without word timings each word is timed by its share of the caption's length.
+- **Word Animation** (`animation`), for captions with word timings only (others draw statically):
+
+| `animation` | Effect | Parameters |
+|---|---|---|
+| `none` | static (default) | |
+| `karaoke` | every word whose start has passed takes the highlight colour: in a pause the words spoken so far stay lit, after the last word all are | `highlightColor` |
+| `pop` | the word being spoken is drawn larger around its centre and baseline; none in a pause | `popScale` (1.25) |
+| `boxed` | a filled box behind the word being spoken; none in a pause | `boxColor`, `boxPad` (10 px at 1080 lines) |
+
+Captions made by **Create Captions** from a transcript (`transcript.createCaptions`) carry the
+transcript's word timings. A transcript token that holds several words (a recogniser may return
+"New York" as one token) becomes one timing per word, sharing its time evenly; empty tokens are
+skipped. The Program monitor and export draw animations the same way. Animations are burn-in only:
+SRT, WebVTT and the other caption files are written exactly as before, without word timing.
+
+How word timings (sequence times) follow edits:
+
+- moving a caption (move, Set In/Out by the same amount on both edges, paste, duplicate, ripple
+  delete, insert or extract after it) moves its words;
+- trimming (including Set In/Out of one edge and an overwrite that cuts a caption back) keeps the
+  words where they are and clamps them into the caption (a word outside it becomes zero-length at
+  that edge; words are never dropped while the text still shows them);
+- an extract through a caption maps its words through the closed gap (words inside the range
+  collapse onto the cut); a ripple speed change retimes them with the clip;
+- splitting gives each half the words that start on its side and cuts the text at that word
+  boundary with its markup kept: line breaks and entities stay, a leading `{\an8}`-style override
+  starts both halves, and an inline tag open across the cut is closed on the left and reopened on
+  the right (if all words start on one side, or the cut cannot be placed, both halves keep the
+  whole text and all words);
+- merging joins the word lists; editing the text keeps the words only while they still spell it
+  word for word (line breaks and markup may change), otherwise they are cleared.
+
+`safeArea` sets the ordinary `anchor` and `margin` to keep a caption on a 9:16 picture clear of the
+buttons that short-video apps draw over it (top 0.12, bottom 0.22 of the frame height; middle
+centres the caption and leaves the margin as it is); `anchor` or `margin` given in the same call
+win.
+
+Project files keep the word timings under `words` and the animation under `animation`, the keys
+the fork's earlier builds wrote, without a schema change; a build that does not know them drops
+them when it saves.

@@ -3,6 +3,8 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, build, builder, demo_session, driver, start};
+use egui::accesskit::Toggled;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
 
@@ -88,4 +90,61 @@ fn the_preset_form_closes_when_another_project_opens() {
     d.frames(3);
     assert!(d.ids("text.captions.style.preset.ok").is_empty(), "the form closed with its project");
     assert!(d.app().session.caption_style_presets.all().is_empty(), "nothing was saved");
+}
+
+/// The Style menu's Word Animation and 9:16 Safe Area submenus set the track style, and the Word by word check box
+/// turns the highlight on, showing its colour button only while it is on.
+#[test]
+fn caption_style_menu_sets_word_animation_safe_area_and_word_by_word() {
+    let data = tempfile::tempdir().expect("temp data dir");
+    let mut d = Driver::demo(data.path());
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let track = d.ok("engine.execute", json!({"command": "captions.newTrack", "params": {"format": "Subtitle"}}))["track"].as_u64().unwrap();
+    d.ok("engine.execute", json!({"command": "captions.add", "params": {"track": track, "text": "Hello", "seconds": 1.0}}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    let style = |d: &mut Driver| {
+        let r = d.ok("engine.execute", json!({"command": "captions.list", "params": {}}));
+        r["tracks"].as_array().unwrap().iter().find(|t| t["id"] == json!(track)).expect("track")["style"].clone()
+    };
+    assert!(d.ids("text.captions.style.highlightColor").is_empty(), "no highlight colour while Word by word is off");
+    d.ok("ui.click", json!({"id": "text.captions.style.menu"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.captions.style.animation"}));
+    d.frames(3);
+    assert_eq!(d.ids("text.captions.style.animation.option.").len(), 4);
+    d.ok("ui.click", json!({"id": "text.captions.style.animation.option.karaoke"}));
+    d.frames(3);
+    assert_eq!(style(&mut d)["animation"], json!("karaoke"));
+    d.ok("ui.click", json!({"id": "text.captions.style.menu"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.captions.style.safeArea"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.captions.style.safeArea.bottom"}));
+    d.frames(3);
+    let st = style(&mut d);
+    assert_eq!(st["anchor"], json!("bottom"));
+    assert!((st["margin"].as_f64().unwrap() - 0.22).abs() < 1e-6, "{st}");
+    // Word by word replaces the preset animation with the highlight
+    d.ok("ui.click", json!({"id": "text.captions.style.highlight"}));
+    d.frames(3);
+    let st = style(&mut d);
+    assert_eq!((st["highlight"].clone(), st["animation"].clone()), (json!("#ffc800ff"), json!("none")), "{st}");
+    assert_eq!(d.ids("text.captions.style.highlightColor").first().map(String::as_str), Some("text.captions.style.highlightColor"));
+    // Static is not checked while the highlight animates the words, and picking it stops the highlight
+    let static_checked = |d: &mut Driver| {
+        d.ok("ui.click", json!({"id": "text.captions.style.menu"}));
+        d.frames(2);
+        d.ok("ui.click", json!({"id": "text.captions.style.animation"}));
+        d.frames(3);
+        d.harness.get_by_label("Static").accesskit_node().toggled().expect("a checkable row")
+    };
+    assert_eq!(static_checked(&mut d), Toggled::False, "Word by word is on");
+    d.ok("ui.click", json!({"id": "text.captions.style.animation.option.none"}));
+    d.frames(3);
+    let st = style(&mut d);
+    assert_eq!((st["highlight"].clone(), st["animation"].clone()), (json!(null), json!("none")), "{st}");
+    assert!(d.ids("text.captions.style.highlightColor").is_empty(), "Word by word is off again");
+    assert_eq!(static_checked(&mut d), Toggled::True);
 }

@@ -13,7 +13,7 @@ use craft::ui::list::{LeadAlign, LeadColumn, List, ListRow, RowEvent};
 use craft::ui::pickers::Select;
 use craft::ui::style::SurfaceKind;
 use craft::ui::text::{FieldLook, TextField};
-use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
+use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionAnimation, CaptionFormat, vertical_safe_margin};
 
 /// Shows the track font picker and returns a committed family.
 pub(super) fn font_picker(ui: &mut egui::Ui, font: &str) -> Option<String> {
@@ -328,6 +328,38 @@ fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &St
             actions.push(("captions.pasteStyle".into(), json!({"track": track})));
         }
         craft::ui::display::Divider::horizontal().show(ui);
+        // word animations for captions with word timings (Create Captions fills them), and the
+        // 9:16 safe-area positions
+        let st = &tr.style;
+        Menu::submenu_row_keyed(ui, tl!("Word Animation"), "text.captions.style.animation", true, None, |ui, _| {
+            for a in CaptionAnimation::presets() {
+                let label = match a {
+                    CaptionAnimation::None => tl!("Static"),
+                    CaptionAnimation::KaraokeHighlight { .. } => tl!("Karaoke"),
+                    CaptionAnimation::WordPop { .. } => tl!("Word Pop"),
+                    CaptionAnimation::Boxed { .. } => tl!("Boxed Word"),
+                };
+                // Static is on only when nothing animates: the Word by word highlight does too
+                let on = st.animation.name() == a.name() && (!a.is_none() || st.highlight.is_none());
+                let item = MenuItem::new(label).check(on).automation_key(format!("text.captions.style.animation.option.{}", a.name()));
+                if item.show(ui).ran {
+                    actions.push(("captions.setStyle".into(), json!({"track": track, "animation": a.name()})));
+                }
+            }
+        });
+        Menu::submenu_row_keyed(ui, tl!("9:16 Safe Area"), "text.captions.style.safeArea", true, None, |ui, _| {
+            for (a, name, label) in [
+                (CaptionAnchor::Top, "top", tl!("Safe Top")),
+                (CaptionAnchor::Middle, "middle", tl!("Safe Middle")),
+                (CaptionAnchor::Bottom, "bottom", tl!("Safe Bottom")),
+            ] {
+                let on = st.anchor == a && vertical_safe_margin(a).is_none_or(|m| (st.margin - m).abs() < 1e-4);
+                if MenuItem::new(label).check(on).automation_key(format!("text.captions.style.safeArea.{name}")).show(ui).ran {
+                    actions.push(("captions.setStyle".into(), json!({"track": track, "safeArea": name})));
+                }
+            }
+        });
+        craft::ui::display::Divider::horizontal().show(ui);
         if MenuItem::new(tl!("Save Current Style as Preset…")).automation_key("text.captions.style.preset.openSave").show(ui).ran {
             actions.push((OPEN_PRESET_SAVE.into(), json!({"track": track})));
         }
@@ -397,6 +429,31 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
         for event in &bg.events {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "background": after})));
+            }
+        }
+        // animated captions: the word being spoken lights up in its own colour
+        let animate = craft::ui::choice::Checkbox::new(Bind::given(st.highlight.is_some()))
+            .label(tl!("Word by word"))
+            .tooltip(tl!("Animated captions: the word being spoken is shown in another colour"))
+            .automation_key("text.captions.style.highlight")
+            .show(ui);
+        for event in &animate.events {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                let v = if *after { json!("#ffc800") } else { json!("none") };
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "highlight": v})));
+            }
+        }
+        if let Some([r, g, b, _]) = st.highlight {
+            let color = craft::theme::Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
+            let picked = craft::color_ui::ui::ColorPopover::new(tl!("Highlight colour"), Bind::given(craft::color_ui::ui::PickedColor::rgb(color)))
+                .automation_key("text.captions.style.highlightColor")
+                .picker(|picker| picker.automation_key("text.captions.style.highlightColor.picker"))
+                .show(ui);
+            for event in &picked.events {
+                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                    let [r, g, b, _] = after.color.to_rgba().0;
+                    actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "highlight": format!("#{r:02x}{g:02x}{b:02x}")})));
+                }
             }
         }
         outline_controls(ui, tr, actions);

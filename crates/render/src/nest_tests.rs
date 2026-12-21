@@ -221,6 +221,7 @@ fn captions_inside_a_nest_are_part_of_its_picture() {
         speaker: None,
         cue_id: None,
         settings: String::new(),
+        words: Vec::new(),
     });
     r.p.sequence_mut(inner).unwrap().caption_tracks.push(track);
     let outer = r.seq("outer", 640, 360, FrameRate::FPS_24);
@@ -256,11 +257,57 @@ fn captions_inside_a_nest_are_part_of_its_picture() {
         speaker: None,
         cue_id: None,
         settings: String::new(),
+        words: Vec::new(),
     });
     r.p.sequence_mut(outer).unwrap().caption_tracks.push(outer_track);
     assert!(worst(&r.frame(outer, t), &with) < 0.01, "outer captions are only drawn when asked for");
     let shown = render_sequence(&r.p, outer, t, RenderOptions { captions: true, ..Default::default() }, &r.map);
     assert!(worst(&shown, &with) > 0.1, "and are drawn when asked for");
+}
+
+#[test]
+fn animated_captions_burn_in_the_same_on_both_render_paths() {
+    // export renders frames with captions on; the Program monitor plans them: both go through the
+    // caption overlays at the frame time, so a karaoke caption, and a highlighted word, look the
+    // same on both
+    let half = Tick(TICKS_PER_SECOND / 2);
+    let karaoke =
+        |st: &mut filmcraft_project::CaptionStyle| st.animation = filmcraft_project::CaptionAnimation::KaraokeHighlight { highlight_color: [0, 0, 255, 255] };
+    let highlight = |st: &mut filmcraft_project::CaptionStyle| st.highlight = Some([0, 0, 255, 255]);
+    for (name, set) in [("karaoke", &karaoke as &dyn Fn(&mut filmcraft_project::CaptionStyle)), ("highlight", &highlight)] {
+        let mut r = Rig::new();
+        let red = r.matte(RED, 640, 360);
+        let seq = r.seq("animated", 640, 360, FrameRate::FPS_24);
+        r.put(seq, red, 48);
+        let mut track = CaptionTrack::new(TrackId(9101), "Subtitles".into(), CaptionFormat::Subtitle);
+        set(&mut track.style);
+        track.captions.push(Caption {
+            id: ClipId(9102),
+            start: Tick::ZERO,
+            duration: Tick(TICKS_PER_SECOND),
+            text: "ONE TWO".into(),
+            speaker: None,
+            cue_id: None,
+            settings: String::new(),
+            words: vec![filmcraft_project::WordTiming::new(Tick::ZERO, half, "ONE"), filmcraft_project::WordTiming::new(half, half, "TWO")],
+        });
+        r.p.sequence_mut(seq).unwrap().caption_tracks.push(track);
+        let opts = RenderOptions { captions: true, ..Default::default() };
+        let first = render_sequence(&r.p, seq, Tick(1000), opts, &r.map);
+        let second = render_sequence(&r.p, seq, half + Tick(1000), opts, &r.map);
+        let blue = |img: &crate::Image| {
+            (0..img.h).flat_map(|y| (0..img.w).map(move |x| (x, y))).filter(|&(x, y)| img.get(x, y)[2] > 0.5 && img.get(x, y)[0] < 0.1).count()
+        };
+        let (b1, b2) = (blue(&first), blue(&second));
+        assert!(b1 > 20 && b2 > 20, "{name}: a word is marked at both times: {b1} then {b2}");
+        if name == "karaoke" {
+            assert!(b2 > b1 + 20, "karaoke keeps the first word lit: {b1} then {b2}");
+        }
+        // the planned frame (Program monitor) matches the rendered one (export) at both times
+        let planned = |t: Tick| plan::execute_cpu(&plan::plan_frame(&r.p, seq, t, opts, plan::DeviceCaps::ALL, &r.map));
+        assert!(worst(&planned(Tick(1000)), &first) < 0.02, "{name}");
+        assert!(worst(&planned(half + Tick(1000)), &second) < 0.02, "{name}");
+    }
 }
 
 // ---- the frame plan draws a plain nest's layers itself
@@ -401,6 +448,7 @@ fn a_transformed_nest_keeps_captions_at_its_held_source_time() {
         speaker: None,
         cue_id: None,
         settings: String::new(),
+        words: Vec::new(),
     });
     r.p.sequence_mut(inner).unwrap().caption_tracks.push(captions);
     let clip = r.clip(outer, nest);

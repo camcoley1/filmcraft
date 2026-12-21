@@ -944,3 +944,224 @@ fn caption_sidecar_reports_what_the_file_could_not_hold() {
     let v = export(&mut s, "srt");
     assert_eq!(v["captionSidecar"]["warnings"], json!([]), "SubRip holds the text as it is: {v}");
 }
+
+/// Animated captions: a highlight colour turns the spoken-word
+/// highlight on, "none" turns it off, a bad value is refused and changes nothing; the project
+/// file keeps it.
+#[test]
+fn set_style_highlight_turns_animated_captions_on_and_off() {
+    let mut s = demo();
+    s.execute("captions.add", json!({"text": "Animated words", "seconds": 1.0})).unwrap();
+    let style = |s: &Session| s.active_sequence().unwrap().caption_tracks[0].style.clone();
+    assert_eq!(style(&s).highlight, None, "plain captions by default");
+    s.execute("captions.setStyle", json!({"highlight": "#ffc800"})).unwrap();
+    assert_eq!(style(&s).highlight, Some([255, 200, 0, 255]));
+    assert_eq!(s.execute("captions.list", json!({})).unwrap()["tracks"][0]["style"]["highlight"], "#ffc800ff");
+    let saved = serde_json::to_string(&style(&s)).unwrap();
+    assert_eq!(serde_json::from_str::<filmcraft_project::CaptionStyle>(&saved).unwrap(), style(&s));
+    for bad in [json!("yellowish"), json!(42), json!({"r": 1}), json!([255, 200, 0, "bad"]), json!([255, 200, 0]), json!("ffc800"), json!("#ffc8"), json!("#")]
+    {
+        assert!(s.execute("captions.setStyle", json!({"highlight": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(style(&s).highlight, Some([255, 200, 0, 255]), "a refused value changes nothing");
+    s.execute("captions.setStyle", json!({"highlight": "none"})).unwrap();
+    assert_eq!(style(&s).highlight, None);
+    // older projects without the field read as plain captions
+    let old: filmcraft_project::CaptionStyle = serde_json::from_str(r#"{"font":"Inter"}"#).unwrap();
+    assert_eq!(old.highlight, None);
+}
+
+#[test]
+fn set_style_animation_presets_and_safe_area() {
+    use filmcraft_project::{CaptionAnchor, CaptionAnimation};
+    let mut s = demo();
+    s.execute("captions.add", json!({"text": "hi there"})).unwrap();
+    let style = |s: &Session| s.active_sequence().unwrap().caption_tracks[0].style.clone();
+    // a preset with its defaults, then its own parameters
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "karaoke"})).unwrap();
+    assert_eq!(style(&s).animation, CaptionAnimation::KaraokeHighlight { highlight_color: CaptionAnimation::DEFAULT_HIGHLIGHT });
+    s.execute("captions.setStyle", json!({"track": "C1", "highlightColor": "#00ff00"})).unwrap();
+    // re-picking the same preset keeps its parameters
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "karaoke"})).unwrap();
+    assert_eq!(style(&s).animation, CaptionAnimation::KaraokeHighlight { highlight_color: [0, 255, 0, 255] });
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "pop", "popScale": 9.0})).unwrap();
+    assert_eq!(style(&s).animation, CaptionAnimation::WordPop { scale: 3.0 }, "scale clamped");
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "boxed", "boxColor": [1, 2, 3], "boxPad": -5})).unwrap();
+    assert_eq!(style(&s).animation, CaptionAnimation::Boxed { box_color: [1, 2, 3, 255], pad: 0.0 });
+    // hostile or mismatched parameters are refused and leave the style as it was
+    let before = style(&s);
+    for bad in [
+        json!({"track": "C1", "animation": "sparkle"}),
+        json!({"track": "C1", "animation": 7}),
+        json!({"track": "C1", "highlightColor": "#00ff00"}),
+        json!({"track": "C1", "popScale": 2.0}),
+        json!({"track": "C1", "boxColor": "nope"}),
+        json!({"track": "C1", "boxPad": "wide"}),
+        json!({"track": "C1", "safeArea": "left"}),
+        json!({"track": "C1", "safeArea": 3}),
+    ] {
+        let e = s.execute("captions.setStyle", bad.clone()).unwrap_err().to_string();
+        if bad["animation"].is_number() {
+            assert!(e.contains("animation must be a string"), "{e}");
+        }
+        assert_eq!(style(&s), before, "{bad}");
+    }
+    // 9:16 safe-area presets write the ordinary anchor and margin; explicit values win
+    s.execute("captions.setStyle", json!({"track": "C1", "safeArea": "bottom"})).unwrap();
+    assert_eq!((style(&s).anchor, style(&s).margin), (CaptionAnchor::Bottom, 0.22));
+    // the middle preset centres the caption and keeps the margin, so T or B later are unchanged
+    s.execute("captions.setStyle", json!({"track": "C1", "safeArea": "middle"})).unwrap();
+    assert_eq!((style(&s).anchor, style(&s).margin), (CaptionAnchor::Middle, 0.22));
+    s.execute("captions.setStyle", json!({"track": "C1", "safeArea": "top", "margin": 0.3})).unwrap();
+    assert_eq!((style(&s).anchor, style(&s).margin), (CaptionAnchor::Top, 0.3));
+    // back to static; undo restores the animation
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "none"})).unwrap();
+    assert_eq!(style(&s).animation, CaptionAnimation::None);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(matches!(style(&s).animation, CaptionAnimation::Boxed { .. }));
+    // captions.list reports the animation in setStyle's parameter names
+    let r = s.execute("captions.list", json!({})).unwrap();
+    let st = &r["tracks"][0]["style"];
+    assert_eq!((st["animation"].clone(), st["boxColor"].clone(), st["boxPad"].clone()), (json!("boxed"), json!("#010203ff"), json!(0.0)), "{st}");
+    assert_eq!(r["tracks"][0]["captions"][0]["words"], 0);
+    // reset clears it
+    s.execute("captions.setStyle", json!({"track": "C1", "reset": true})).unwrap();
+    assert_eq!(style(&s), filmcraft_project::CaptionStyle::default());
+}
+
+/// One way of animating words at a time: the highlight colour and a preset animation clear each
+/// other, and asking for both at once is refused.
+#[test]
+fn set_style_highlight_and_animation_clear_each_other() {
+    use filmcraft_project::CaptionAnimation;
+    let mut s = demo();
+    s.execute("captions.add", json!({"text": "hi there"})).unwrap();
+    let style = |s: &Session| s.active_sequence().unwrap().caption_tracks[0].style.clone();
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "pop"})).unwrap();
+    s.execute("captions.setStyle", json!({"track": "C1", "highlight": "#ffc800"})).unwrap();
+    assert_eq!((style(&s).highlight, style(&s).animation), (Some([255, 200, 0, 255]), CaptionAnimation::None));
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "karaoke"})).unwrap();
+    assert_eq!(style(&s).highlight, None);
+    assert!(matches!(style(&s).animation, CaptionAnimation::KaraokeHighlight { .. }));
+    // turning the highlight off leaves the preset
+    s.execute("captions.setStyle", json!({"track": "C1", "highlight": "none"})).unwrap();
+    assert!(matches!(style(&s).animation, CaptionAnimation::KaraokeHighlight { .. }));
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "none", "highlight": "#00ff00"})).unwrap();
+    assert_eq!((style(&s).highlight, style(&s).animation), (Some([0, 255, 0, 255]), CaptionAnimation::None));
+    let before = style(&s);
+    assert!(s.execute("captions.setStyle", json!({"track": "C1", "animation": "boxed", "highlight": "#ff0000"})).is_err());
+    assert_eq!(style(&s), before, "a refused call changes nothing");
+    // static captions: "none" on its own turns a highlight off too, so no word keeps moving
+    s.execute("captions.setStyle", json!({"track": "C1", "animation": "none"})).unwrap();
+    assert_eq!((style(&s).highlight, style(&s).animation), (None, CaptionAnimation::None));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(style(&s), before);
+}
+
+/// The word timings of a caption, as (start, end, word).
+fn word_times(s: &Session, id: ClipId) -> Vec<(Tick, Tick, String)> {
+    let q = s.active_sequence().unwrap();
+    q.find_caption(id).unwrap().1.words.iter().map(|w| (w.start, w.end(), w.text.clone())).collect()
+}
+
+/// Word timings are sequence times: each caption edit command keeps them on their words (moves
+/// carry them, trims clamp them, a split divides them, a paste or duplicate places them with the
+/// copy, a ripple delete and a sync-locked extract move them with the later material), and undo
+/// restores them.
+#[test]
+fn caption_edit_commands_carry_word_timings_and_undo_restores_them() {
+    use filmcraft_project::WordTiming;
+    let sec = |x: f64| Tick::from_seconds_f64(x);
+    let mut s = demo();
+    s.execute("playhead.set", json!({"seconds": 1.0})).unwrap();
+    s.execute("captions.add", json!({"text": "one two three", "durationSeconds": 2.0})).unwrap();
+    let id = s.active_sequence().unwrap().caption_tracks[0].captions[0].id;
+    let start = s.active_sequence().unwrap().caption_tracks[0].captions[0].start;
+    s.edit_sequence("Words", |q, _, _| {
+        let c = q.caption_tracks[0].caption_mut(id).unwrap();
+        c.words = vec![
+            WordTiming::new(start, sec(0.3), "one"),
+            WordTiming::new(start + sec(0.5), sec(0.3), "two"),
+            WordTiming::new(start + sec(1.2), sec(0.4), "three"),
+        ];
+        Ok(())
+    })
+    .unwrap();
+    let original = word_times(&s, id);
+    let shifted = |d: Tick| original.iter().map(|(a, b, w)| (*a + d, *b + d, w.clone())).collect::<Vec<_>>();
+    let inside = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        q.caption_tracks[0]
+            .captions
+            .iter()
+            .all(|c| c.words.is_empty() || (c.words_match_text() && c.words.iter().all(|w| w.start >= c.start && w.end() <= c.end())))
+    };
+    // move
+    s.execute("captions.move", json!({"captions": [id.0], "delta": sec(3.0).0})).unwrap();
+    assert_eq!(word_times(&s, id), shifted(sec(3.0)));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(word_times(&s, id), original);
+    // Set In/Out with the same length is a move; a new In alone trims
+    let rate = s.sequence_rate();
+    let later = |t: Tick| rate.tick_of(rate.frame_at(t) + 24);
+    let end = s.active_sequence().unwrap().find_caption(id).unwrap().1.end();
+    s.execute("captions.setTimes", json!({"caption": id.0, "startTime": later(start).0, "endTime": later(end).0})).unwrap();
+    assert_eq!(word_times(&s, id), shifted(later(start) - start));
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("captions.setTimes", json!({"caption": id.0, "startTime": (start + sec(0.6)).0})).unwrap();
+    let w = word_times(&s, id);
+    let new_start = s.active_sequence().unwrap().find_caption(id).unwrap().1.start;
+    assert_eq!((w[0].0, w[0].1), (new_start, new_start), "the word before the new In is clamped to it");
+    assert_eq!(w[2], original[2], "the words after it keep their times");
+    assert!(inside(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(word_times(&s, id), original);
+    // split between "two" and "three"
+    let r = s.execute("captions.split", json!({"caption": id.0, "time": (start + sec(1.0)).0})).unwrap();
+    let right = ClipId(r["captions"][0].as_u64().unwrap());
+    assert_eq!(word_times(&s, id), original[..2].to_vec());
+    assert_eq!(word_times(&s, right), original[2..].to_vec());
+    assert!(inside(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(word_times(&s, id), original);
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions.len(), 1);
+    // copy and paste at 10 s: the copy's words sit where its caption is
+    s.state.caption_selection = vec![id];
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("playhead.set", json!({"seconds": 10.0})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let pasted = s.state.caption_selection[0];
+    let at = s.active_sequence().unwrap().find_caption(pasted).unwrap().1.start;
+    assert_eq!(word_times(&s, pasted), shifted(at - start));
+    assert!(inside(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    // duplicate by 5 s
+    let r = s.execute("captions.duplicate", json!({"captions": [id.0], "delta": sec(5.0).0})).unwrap();
+    let dup = ClipId(r["captions"][0].as_u64().unwrap());
+    assert_eq!(word_times(&s, dup), shifted(sec(5.0)));
+    s.execute("edit.undo", json!({})).unwrap();
+    // ripple delete of an earlier caption moves the words with their caption
+    s.execute("playhead.set", json!({"seconds": 0.0})).unwrap();
+    s.execute("captions.add", json!({"text": "first", "durationSeconds": 0.5})).unwrap();
+    let first = s.active_sequence().unwrap().caption_tracks[0].captions[0].id;
+    let gap = s.active_sequence().unwrap().find_caption(first).unwrap().1.duration;
+    s.execute("captions.delete", json!({"captions": [first.0], "ripple": true})).unwrap();
+    assert_eq!(word_times(&s, id), shifted(Tick::ZERO - gap));
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(word_times(&s, id), original);
+    // a sync-locked extract over "two" collapses it onto the cut and pulls "three" in
+    assert!(s.active_sequence().unwrap().caption_tracks[0].sync_lock);
+    let (a, b) = (rate.frame_at(start + sec(0.4)), rate.frame_at(start + sec(0.9)));
+    s.execute("markers.markIn", json!({"frame": a})).unwrap();
+    s.execute("markers.markOut", json!({"frame": b - 1})).unwrap();
+    s.execute("sequence.extract", json!({})).unwrap();
+    let w = word_times(&s, id);
+    let (cut, len) = (rate.tick_of(a), rate.tick_of(b) - rate.tick_of(a));
+    assert_eq!(w[0], original[0]);
+    assert_eq!((w[1].0, w[1].1), (cut, cut), "the word inside the extract collapses onto the cut");
+    assert_eq!(w[2], (original[2].0 - len, original[2].1 - len, "three".into()), "the later word moves with the material");
+    assert!(inside(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(word_times(&s, id), original);
+}

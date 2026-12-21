@@ -892,6 +892,13 @@ fn captions_follow_speed(seq: &mut Sequence, spans: &[(Tick, Tick, Tick)], shift
             let (ns, ne) = (map(c.start, false), map(c.end(), true));
             c.start = ns;
             c.duration = ne - ns;
+            // the words are retimed with the material they are spoken in
+            for w in &mut c.words {
+                let (ws, we) = (map(w.start, false), map(w.end(), true));
+                w.start = ws;
+                w.duration = (we - ws).max(Tick::ZERO);
+            }
+            c.clamp_words();
         }
         // a caption retimed to less than one tick at an extreme speed has nothing left to show
         ct.captions.retain(|c| c.duration > Tick::ZERO);
