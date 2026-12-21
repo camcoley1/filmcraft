@@ -958,6 +958,21 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
     if jobs.is_empty() {
         return Err(bad("graphics.upgradeCaption", "no such captions"));
     }
+    // A graphic's text layer has no word animation or timings yet: refuse before making anything
+    // rather than drop them with the caption.
+    for (c, st) in &jobs {
+        let lost = if !st.animation.is_none() {
+            "its track has a word animation"
+        } else if st.highlight.is_some() {
+            "its track highlights word by word"
+        } else if !c.words.is_empty() {
+            "it has word timings"
+        } else {
+            continue;
+        };
+        let name: String = filmcraft_project::plain_text(&c.text).lines().next().unwrap_or("").chars().take(40).collect();
+        return Err(bad("graphics.upgradeCaption", format!("the caption \"{name}\" was not upgraded: {lost}, which a graphic cannot keep yet")));
+    }
     let mut clips = Vec::new();
     for (c, st) in &jobs {
         let k = h as f64 / 1080.0;

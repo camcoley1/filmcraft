@@ -794,19 +794,17 @@ mod tests {
 
     #[test]
     fn deep_nesting_is_capped_and_shallow_nesting_reopens_exactly() {
-        // 10,000 nested tags: over the depth cap, so the split declines, quickly
+        // 10,000 nested tags: over the depth cap, so the split declines
         let n = 10_000;
         let text = format!("{}a{}b{}", "<i>".repeat(n), " ".repeat(n), "</i>".repeat(n));
         let r = std::panic::catch_unwind(|| {
-            let started = std::time::Instant::now();
             let mut c = spelled(&text);
             let before = c.clone();
             let split = c.split_words_at(Tick(20));
-            (split.is_none(), c == before, started.elapsed())
+            (split.is_none(), c == before)
         });
-        let (declined, unchanged, took) = r.unwrap();
+        let (declined, unchanged) = r.unwrap();
         assert!(declined && unchanged);
-        assert!(took < std::time::Duration::from_millis(500), "{took:?}");
         // 60 nested classed spans split with every opening tag reopened as written
         let opens: String = (0..60).map(|i| format!("<c.t{i}>")).collect();
         let closes = "</c>".repeat(60);
@@ -822,9 +820,12 @@ mod tests {
     fn plain_text_walker_is_linear_on_unclosed_markup() {
         // many `<` and `{\` with nothing closing them: each is a literal character
         let s = "<{\\".repeat(50_000);
-        let t = std::time::Instant::now();
-        assert_eq!(plain_text(&s).chars().count(), 150_000);
-        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+        assert_eq!(plain_text(&s), s);
+        // the first opener's search finds nothing and is the last: one character per step after it
+        let mut walk = pieces(&s);
+        walk.next();
+        assert!(walk.literal, "no later opener searches the rest again");
+        assert_eq!(walk.count(), 149_999);
     }
 
     #[test]

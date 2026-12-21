@@ -338,6 +338,16 @@ fn fill_rect(m: &mut [f32], g: Grid, [x0, x1, y0, y1]: [f32; 4]) {
     }
 }
 
+/// The lines, of `n` laid out from `top` at `lh` each, that lie within `reach` of the overlay
+/// `g`. Only these are shaped and drawn, however many lines a caption has.
+fn reachable_lines(top: f32, lh: f32, n: usize, g: Grid, reach: f32) -> std::ops::Range<usize> {
+    let line_at = |y: f32| (y - top) / lh;
+    let end = (line_at(g.y as f32 + g.h as f32 + reach).floor().max(-1.0) + 1.0) as usize;
+    let end = end.min(n);
+    // a line above the overlay reaches down to its own bottom edge
+    (line_at(g.y as f32 - reach - lh).ceil().max(0.0) as usize).min(end)..end
+}
+
 fn draw(c: &Caption, style: &CaptionStyle, words: Words, w: usize, h: usize) -> Option<Overlay> {
     if w == 0 || h == 0 {
         return None;
@@ -440,18 +450,11 @@ fn draw(c: &Caption, style: &CaptionStyle, words: Words, w: usize, h: usize) -> 
     };
     // a line this far outside the overlay cannot reach it: it is not laid out (its words still
     // count)
-    let reach = lh + grow + extra_y;
-    let (vis0, vis1) = (oy as f32 - reach - lh, oy as f32 + oh as f32 + reach);
-    let mut word = 0usize;
-    for (i, line) in lines.iter().enumerate() {
+    let visible = reachable_lines(top, lh, lines.len(), grid, lh + grow + extra_y);
+    let mut word = if anim.is_some() { lines.iter().take(visible.start).map(|l| word_spans(l).len()).sum() } else { 0usize };
+    for (i, line) in lines.iter().enumerate().take(visible.end).skip(visible.start) {
         let lt = top + lh * i as f32;
         let (Some(&lx), Some(&lw)) = (xs.get(i), widths.get(i)) else { break };
-        if lt < vis0 || lt > vis1 {
-            if anim.is_some() {
-                word = word.saturating_add(word_spans(line).len());
-            }
-            continue;
-        }
         if style.background && style.background_color[3] > 0 {
             fill_rect(&mut bg, grid, [lx - pad_x, lx + lw + pad_x, lt, lt + lh]);
         }
@@ -1354,18 +1357,13 @@ mod tests {
                 CaptionAnimation::Boxed { box_color: [255, 0, 0, 255], pad: 200.0 },
             ] {
                 let st = CaptionStyle { animation, outline: 4.0, ..Default::default() };
-                let started = std::time::Instant::now();
                 let r = std::panic::catch_unwind(|| render_caption_at_time(&c, &st, Tick(30), w, h));
                 let o = r.unwrap_or_else(|_| panic!("{animation:?} panicked"));
-                // generous: the text engine's first shaping of a 100k-character run takes seconds
-                // on its own (cached afterwards), as it did before animations existed
-                assert!(started.elapsed() < std::time::Duration::from_secs(60), "{animation:?}: {:?}", started.elapsed());
                 if let Some(o) = o {
-                    // never larger than 4 frames, and only around the frame
-                    assert!(o.w * o.h <= 4 * w * h, "{animation:?}: {}x{}", o.w, o.h);
-                    assert!(o.px.len() == o.w * o.h * 4);
-                    let grow_x = w as i32 + 2; // the most any animation may add (pop 3 on a line as wide as the frame)
-                    assert!(o.x >= -grow_x && o.x + o.w as i32 <= w as i32 + grow_x, "{animation:?}: x {} w {}", o.x, o.w);
+                    // every mask is the overlay's size, and that never leaves the frame
+                    assert!(o.px.len() == o.w * o.h * 4 && o.w * o.h <= MAX_OVERLAY_PIXELS);
+                    assert!(o.x >= 0 && o.x as usize + o.w <= w, "{animation:?}: x {} w {}", o.x, o.w);
+                    assert!(o.y >= 0 && o.y as usize + o.h <= h, "{animation:?}: y {} h {}", o.y, o.h);
                 }
             }
         }
@@ -1375,6 +1373,25 @@ mod tests {
         // the outline is 4 px at 1080 lines, so 7.1 px at 1920: 8 px of room plus 1
         let grow = (4.0f32 * h as f32 / 1080.0).ceil() as i32 + 1;
         assert!(o.x >= -grow && o.y >= -grow && o.x + o.w as i32 <= w as i32 + grow && o.y + o.h as i32 <= h as i32 + grow, "{} {} {} {}", o.x, o.y, o.w, o.h);
+    }
+
+    /// The lines shaped and drawn depend on the overlay, not on how many lines the caption has,
+    /// and they are all of those that touch it.
+    #[test]
+    fn only_lines_near_the_overlay_are_laid_out() {
+        let g = Grid { x: 0, y: 0, w: 1080, h: 1920 };
+        let (lh, reach) = (120.0f32, 130.0f32);
+        for top in [0.0f32, 700.0, -90_000.0] {
+            let some = reachable_lines(top, lh, 20_000, g, reach);
+            assert_eq!(some, reachable_lines(top, lh, 2_000_000, g, reach), "top {top}");
+            assert!(some.len() as f32 <= (g.h as f32 + 2.0 * reach + lh) / lh + 1.0, "top {top}: {some:?}");
+            let touching: Vec<usize> = (0..20_000).filter(|&i| top + lh * i as f32 <= g.h as f32 && top + lh * (i + 1) as f32 >= 0.0).collect();
+            assert!(!touching.is_empty() && touching.iter().all(|i| some.contains(i)), "top {top}: {some:?}");
+        }
+        // short captions and captions wholly off the overlay
+        assert_eq!(reachable_lines(0.0, lh, 2, g, reach), 0..2);
+        assert!(reachable_lines(50_000.0, lh, 5, g, reach).is_empty());
+        assert!(reachable_lines(-50_000.0, lh, 5, g, reach).is_empty());
     }
 
     #[test]

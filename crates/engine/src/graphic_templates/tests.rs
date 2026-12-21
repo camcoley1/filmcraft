@@ -851,3 +851,36 @@ fn gesture_edits_of_template_time_and_roll_are_one_undo_step() {
     s.execute("graphics.setRoll", json!({"clip": c.0, "easeInFrames": 4})).unwrap();
     assert_eq!(s.history.undo.len(), undo + 2);
 }
+
+/// Captions whose word animation, highlight or word timings a graphic would lose are refused,
+/// with the reason, before anything is made; a static caption still upgrades.
+#[test]
+fn upgrade_caption_refuses_what_a_graphic_would_lose() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("captions.add", json!({"text": "plain one", "seconds": 1.0, "durationSeconds": 1.0})).unwrap();
+    s.execute("captions.add", json!({"text": "timed two", "seconds": 3.0, "durationSeconds": 1.0})).unwrap();
+    let ids: Vec<u64> = s.active_sequence().unwrap().caption_tracks[0].captions.iter().map(|c| c.id.0).collect();
+    let refused = |s: &mut Session, why: &str| {
+        let before = s.project.clone();
+        // the plain caption is in the request too: it must not be upgraded on its own
+        let e = s.execute("graphics.upgradeCaption", json!({"captions": ids})).unwrap_err().to_string();
+        assert!(e.contains(why), "{why}: {e}");
+        assert_eq!(s.project, before, "{why}: nothing changes");
+    };
+    s.execute("captions.setStyle", json!({"animation": "karaoke"})).unwrap();
+    refused(&mut s, "word animation");
+    s.execute("captions.setStyle", json!({"highlight": "#ffc800"})).unwrap();
+    refused(&mut s, "word by word");
+    s.execute("captions.setStyle", json!({"animation": "none"})).unwrap();
+    s.edit_sequence("Words", |q, _, _| {
+        let c = &mut q.caption_tracks[0].captions[1];
+        c.words = vec![filmcraft_project::WordTiming::new(c.start, c.duration, "timed"), filmcraft_project::WordTiming::new(c.end(), Tick::ZERO, "two")];
+        Ok(())
+    })
+    .unwrap();
+    refused(&mut s, "word timings");
+    let r = s.execute("graphics.upgradeCaption", json!({"captions": [ids[0]]})).unwrap();
+    assert_eq!(r["upgraded"], 1, "a caption without them upgrades: {r}");
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions.len(), 1);
+}
