@@ -444,6 +444,11 @@ fn indexed_word_lookup_bounds_work_after_a_long_transcript() {
     check(WordLookup::new(words), Some(0));
 }
 
+/// One hit.
+fn one(words: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+    vec![words]
+}
+
 fn word(text: &str, start: f64, end: f64) -> SeqWord {
     SeqWord { text: text.into(), start: s(start), end: s(end), clip: ClipId(1), item: MEDIA, index: 0, track: 0, speaker: None, confidence: 1.0 }
 }
@@ -476,14 +481,14 @@ fn a_pause_cut_stays_the_guard_away_from_both_neighbours() {
 fn a_filler_cut_never_clips_the_neighbouring_words() {
     // "um" touches both neighbours, as Whisper often times it
     let w = [word("so", 0.0, 0.5), word("um", 0.5, 0.8), word("then", 0.8, 1.2)];
-    let g = filler_ranges(&w, &[1..2], &[], s(0.1), R);
+    let g = filler_ranges(&w, &one(1..2), &[], s(0.1), R);
     assert_eq!(g.len(), 1);
     assert!(g[0].start >= w[0].end + s(0.1) && g[0].end() <= w[2].start - s(0.1), "{g:?}");
     // a filler shorter than the two guards is kept whole
-    assert!(filler_ranges(&w, &[1..2], &[], s(0.2), R).is_empty());
+    assert!(filler_ranges(&w, &one(1..2), &[], s(0.2), R).is_empty());
     // with air around it the guard changes nothing
     let air = [word("so", 0.0, 0.4), word("um", 1.0, 1.4), word("then", 2.0, 2.4)];
-    assert_eq!(filler_ranges(&air, &[1..2], &[], s(0.04), R), filler_ranges(&air, &[1..2], &[], Tick::ZERO, R));
+    assert_eq!(filler_ranges(&air, &one(1..2), &[], s(0.04), R), filler_ranges(&air, &one(1..2), &[], Tick::ZERO, R));
 }
 
 #[test]
@@ -496,13 +501,13 @@ fn overlapping_unsorted_or_out_of_range_words_do_not_panic() {
                 assert!(r.duration > Tick::ZERO);
             }
         }
-        for hits in [vec![0..0], vec![2..3], vec![0..5], vec![3..9], vec![9..10], vec![std::ops::Range { start: 4, end: 2 }]] {
+        for hits in [one(0..0), one(2..3), one(0..5), one(3..9), one(9..10), one(std::ops::Range { start: 4, end: 2 })] {
             for r in filler_ranges(&w, &hits, &[], g, R) {
                 assert!(r.duration > Tick::ZERO);
             }
         }
     }
-    assert!(filler_ranges(&[], &[0..1], &[], s(0.04), R).is_empty());
+    assert!(filler_ranges(&[], &one(0..1), &[], s(0.04), R).is_empty());
     assert!(find_pauses(&[], &[], Tick::ZERO, Tick::ZERO, s(0.04), R).is_empty());
     // a negative guard is treated as none
     assert_eq!(find_pauses(&[word("a", 0.0, 1.0), word("b", 3.0, 4.0)], &[], s(1.0), Tick::ZERO, Tick(-5), R).len(), 1);
@@ -544,10 +549,10 @@ fn words_overlapping_a_cut_from_another_track_are_protected() {
         assert!(p[0].start >= s(6.0) + g && p[0].end() <= s(9.0) - g, "{p:?}");
         // a filler inside A never cuts into it
         let f = [word("a", 0.0, 5.0), word("um", 1.0, 2.0), word("c", 4.0, 6.0)];
-        assert!(filler_ranges(&f, &[1..2], &[], g, R).is_empty());
+        assert!(filler_ranges(&f, &one(1..2), &[], g, R).is_empty());
         // a filler sticking out past the long word keeps clear of it
         let f = [word("a", 0.0, 1.5), word("um", 1.0, 2.0), word("c", 3.0, 4.0)];
-        let r = filler_ranges(&f, &[1..2], &[], g, R);
+        let r = filler_ranges(&f, &one(1..2), &[], g, R);
         assert!(r[0].start >= s(1.5) + g && r[0].end() <= s(2.0), "{r:?}");
     }
 }
@@ -567,7 +572,7 @@ fn an_upward_snap_never_lands_before_the_boundary_at_fractional_rates() {
             assert!(r[0].end() <= b - keep);
             // the filler lower bound too
             let f = [SeqWord { end: a, ..word("a", 0.0, 0.0) }, SeqWord { start: a, end: b, ..word("um", 0.0, 0.0) }];
-            for fr in filler_ranges(&f, &[1..2], &[], keep, rate) {
+            for fr in filler_ranges(&f, &one(1..2), &[], keep, rate) {
                 assert!(fr.start >= a + keep && rate.snap(fr.start) == fr.start);
             }
         }
@@ -581,7 +586,7 @@ fn phrase_fillers_must_be_contiguous() {
     let you_know = ["you know".to_string()];
     let next = |w: SeqWord| SeqWord { index: 1, ..w };
     let ok = [word("you", 0.0, 0.3), next(word("know", 0.4, 0.7))];
-    assert_eq!(find_fillers(&ok, &you_know), [0..2]);
+    assert_eq!(find_fillers(&ok, &you_know), one(0..2));
     // a long gap between the words
     let gap = [word("you", 0.0, 0.3), next(word("know", 1.5, 1.8))];
     assert!(find_fillers(&gap, &you_know).is_empty());
@@ -599,7 +604,7 @@ fn phrase_fillers_must_be_contiguous() {
     skipped[1].index = 2;
     assert!(find_fillers(&skipped, &you_know).is_empty());
     // a single word is unaffected by any of this
-    assert_eq!(find_fillers(&cross, &["know".to_string()]), [1..2]);
+    assert_eq!(find_fillers(&cross, &["know".to_string()]), one(1..2));
 }
 
 /// Many fillers under one long word on another track, and speech inside a pause: the cuts agree
