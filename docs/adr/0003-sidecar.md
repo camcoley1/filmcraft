@@ -148,7 +148,9 @@ apply step, and nothing else. How it hooks in:
    - `media: true` when result files become project media. The job's thread publishes them out of
      the cache into `<project> AI Media/<kind>/<job>/` next to the saved project (or the Captured
      scratch disk; for an unsaved project the data folder's `AI Media/<project id>/`), so pruning
-     the cache never takes media the project uses. Publishing never replaces a file: the job's
+     the cache never takes media the project uses. If the project is saved elsewhere before the
+     result is applied, the files move next to it (hard links, same volume) unless a `finish`
+     step already opened them; then they stay where they are and the log says so. Publishing never replaces a file: the job's
      folder is made exclusively, the folders above it must not be links, and each file is a hard
      link or a `create_new` copy of a file `open_result` accepted.
 4. **Apply** in `ai::apply`'s arm: `apply_with_media` (media results) or `apply_atomic` with
