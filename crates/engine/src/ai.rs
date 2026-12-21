@@ -22,6 +22,29 @@
 //! step that is rolled back whole if any step fails ([`apply_atomic`]). A stale or failed apply
 //! fails the job with the reason and leaves the files in the cache, which is kept under
 //! [`AiState::cache_cap`].
+//!
+//! # How a feature hooks in
+//!
+//! The shared pieces every AI feature builds on (see also ADR 0003, "Adding a feature"):
+//!
+//! - [`JobSpec::prepare`] runs on the job's thread before the helper is asked, inside the job's
+//!   time limit, and writes the helper's input into the job folder: decoded audio
+//!   ([`audio::decode_to_wav`]) or frames ([`video::decode_frames`]). Those inputs are deleted once
+//!   the helper is done.
+//! - [`JobSpec::finish`] runs on the job's thread once the result files are in place, and checks
+//!   and opens them ([`video::prepare_sequence`]); what it returns reaches the apply step as
+//!   [`PendingAi::prepared`], so applying reads no files on the UI thread.
+//! - [`JobSpec::loose`] makes the [`Fingerprint`] depend only on the media the clips play (a
+//!   result that does not depend on where a clip is placed).
+//! - [`JobSpec::media`]: the result files become project media. The job's thread publishes them
+//!   out of the cache into a new folder of their own ([`media_dir`]), never replacing a file, so a
+//!   cache prune never takes media the project uses; [`apply_with_media`] imports them.
+//!
+//! Cancel order, cache isolation and job folders stay as above: a cancel (or a replaced project)
+//! that arrives before the result is applied wins, also for a ready result; a job that ends
+//! without a result (failed, stopped, out of time) removes its job folder and any media folder it
+//! made, so nothing is left behind; a ready result that is not applied goes back to its job folder
+//! in the cache, its media folder removed.
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -42,7 +65,11 @@ pub(crate) const NOT_CONNECTED: &str = "AI helper not running (start craft-ai: c
 
 /// The job kinds whose results this build can apply. A helper may offer more; they are refused
 /// here before the helper is asked.
+#[cfg(not(test))]
 pub const APPLIED_KINDS: &[&str] = &["echo"];
+/// The test build also applies `testFrames`, the shared code's test kind (`ai_media_tests.rs`).
+#[cfg(test)]
+pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames"];
 
 /// Job folders changed (or heartbeat-touched) within this are never pruned: a job of another
 /// window or another FilmCraft.
@@ -65,6 +92,9 @@ pub struct AiState {
     pub limits: Limits,
     /// Where the `AI` cache folder goes; `None` = the media cache.
     pub cache_root: Option<PathBuf>,
+    /// Where results that become project media go for an unsaved project ([`media_dir`]);
+    /// `None` = the data folder.
+    pub media_root: Option<PathBuf>,
     /// Size the AI cache may take; beyond it the oldest finished job folders are deleted when a
     /// job starts.
     pub cache_cap: u64,
@@ -97,6 +127,7 @@ impl Default for AiState {
             port: DEFAULT_PORT,
             limits: Limits::default(),
             cache_root: None,
+            media_root: None,
             cache_cap: 32 << 30,
             background: false,
             probe: None,
@@ -136,6 +167,9 @@ pub struct ClipPrint {
 /// What a job's result depends on; [`Fingerprint::check`] tells whether it still holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fingerprint {
+    /// Only the media the clips play counts ([`JobSpec::loose`]): the clips' placement, effects
+    /// and the sequence settings do not, nor whether their tracks are locked.
+    pub loose: bool,
     /// [`Session::project_generation`] when the job started: another project (or the same file
     /// opened again) since then means the result is not applied.
     pub generation: u64,
@@ -153,7 +187,7 @@ fn hash_json<T: serde::Serialize + ?Sized>(v: &T) -> u64 {
 }
 
 impl Fingerprint {
-    fn capture(s: &Session, seq: ItemId, clips: &[ClipId]) -> Vec<ClipPrint> {
+    fn capture(s: &Session, seq: ItemId, clips: &[ClipId], loose: bool) -> Vec<ClipPrint> {
         let Some(q) = s.project.sequence(seq) else { return Vec::new() };
         clips
             .iter()
@@ -164,7 +198,8 @@ impl Fingerprint {
                     filmcraft_project::MediaRef::File { path } => Some(path.clone()),
                     filmcraft_project::MediaRef::Generator(_) => None,
                 });
-                Some(ClipPrint { clip: *c, track, item: it.item, media: path, state: hash_json(&(it, media)) })
+                let state = if loose { hash_json(&(media, it.audio_stream, &it.source_channels)) } else { hash_json(&(it, media)) };
+                Some(ClipPrint { clip: *c, track, item: it.item, media: path, state })
             })
             .collect()
     }
@@ -176,18 +211,18 @@ impl Fingerprint {
             return Err("another project was opened".into());
         }
         let Some(q) = s.project.sequence(self.seq) else { return Err("the sequence was deleted".into()) };
-        if hash_json(&q.settings) != self.settings {
+        if !self.loose && hash_json(&q.settings) != self.settings {
             return Err("the sequence settings changed".into());
         }
         let ids: Vec<ClipId> = self.clips.iter().map(|c| c.clip).collect();
-        let now = Self::capture(s, self.seq, &ids);
+        let now = Self::capture(s, self.seq, &ids, self.loose);
         for c in &self.clips {
             match now.iter().find(|n| n.clip == c.clip) {
                 None => return Err("a target clip was deleted".into()),
                 Some(n) if n != c => return Err("a target clip changed".into()),
                 Some(_) => {}
             }
-            if q.track(c.track).is_some_and(|t| t.locked) {
+            if !self.loose && q.track(c.track).is_some_and(|t| t.locked) {
                 return Err("a target track is locked".into());
             }
         }
@@ -198,8 +233,11 @@ impl Fingerprint {
 /// A job's checked result, waiting to be applied.
 pub struct Ready {
     pub result: JobResult,
+    /// The result files: in the job folder, or (a [`JobSpec::media`] job) in its media folder.
     pub files: Vec<PathBuf>,
     pub report: filmcraft_export::Report,
+    /// What [`JobSpec::finish`] made of the result on the job's thread.
+    pub prepared: Option<Box<dyn std::any::Any + Send>>,
 }
 
 /// A running AI job.
@@ -212,6 +250,19 @@ pub struct PendingAi {
     pub outcome: Arc<Mutex<Option<Ready>>>,
     /// What the feature's apply step needs besides the result.
     pub context: Value,
+    /// Where the result files go when they become project media ([`JobSpec::media`]): decided
+    /// when the job starts, made by the job's thread when the result is in.
+    pub media: Option<MediaDir>,
+    /// [`Ready::prepared`], handed over when the result is applied.
+    pub prepared: Option<Box<dyn std::any::Any + Send>>,
+}
+
+impl PendingAi {
+    /// The folder the result files are in when the job is ready: its media folder, or the job
+    /// folder in the cache.
+    pub fn result_dir(&self) -> PathBuf {
+        self.media.as_ref().map_or_else(|| self.out_dir.clone(), MediaDir::path)
+    }
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -629,16 +680,55 @@ pub struct JobSpec<'a> {
     pub clips: &'a [ClipId],
     /// Sent to the helper.
     pub params: Value,
-    /// Kept for the apply step.
+    /// Kept for the apply step (and given to [`JobSpec::finish`]).
     pub context: Value,
     /// Wall-clock limit for this job (default: [`Limits::timeout`]).
     pub timeout: Option<Duration>,
+    /// Runs on the job's thread before the helper is asked, inside the job's time limit: writes
+    /// the helper's input files into the job folder (decoded audio, frames) and returns them in
+    /// place of the media paths; they are deleted once the helper is done. Gets the folder,
+    /// whether to stop (cancelled or out of time) and a progress callback (0..1).
+    pub prepare: Option<Prepare>,
+    /// Runs on the job's thread once the result files are in place (in the media folder for
+    /// [`JobSpec::media`]): checks and opens them, so applying reads no files on the UI thread.
+    /// What it returns becomes [`PendingAi::prepared`]; an error fails the job.
+    pub finish: Option<Finisher>,
+    /// See [`Fingerprint::loose`].
+    pub loose: bool,
+    /// The result files become project media: the job's thread publishes them out of the cache
+    /// into a new folder ([`media_dir`]; a copy, with progress, when that is on another volume)
+    /// before the result is applied, so a cache prune never removes media the project uses.
+    pub media: bool,
 }
+
+impl Default for JobSpec<'_> {
+    fn default() -> Self {
+        Self {
+            kind: "",
+            label: "",
+            clips: &[],
+            params: Value::Null,
+            context: Value::Null,
+            timeout: None,
+            prepare: None,
+            finish: None,
+            loose: false,
+            media: false,
+        }
+    }
+}
+
+/// See [`JobSpec::prepare`].
+pub type Prepare = Box<dyn FnOnce(&Path, &dyn Fn() -> bool, &mut dyn FnMut(f64)) -> std::result::Result<Vec<String>, String> + Send>;
+
+/// See [`JobSpec::finish`]: gets the result files, the job's context, the host's services and
+/// whether to stop.
+pub type Finisher = fn(&[PathBuf], &Value, &dyn crate::Services, &dyn Fn() -> bool) -> std::result::Result<Box<dyn std::any::Any + Send>, String>;
 
 /// Start a `kind` job on `clips` of the active sequence (see the module docs). `wait` runs it to
 /// the end, result applied, before returning (not in a [`AiState::background`] host).
 pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
-    let JobSpec { kind, label, clips, params, context, timeout } = spec;
+    let JobSpec { kind, label, clips, params, context, timeout, prepare, finish, loose, media } = spec;
     if !APPLIED_KINDS.contains(&kind) {
         return Err(EngineError::Other(format!("`{kind}` jobs are not supported by this build")));
     }
@@ -646,7 +736,7 @@ pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
     helper_ready(s, kind).map_err(EngineError::Other)?;
     let wait = wait && !s.ai.background;
     let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    let prints = Fingerprint::capture(s, seq, clips);
+    let prints = Fingerprint::capture(s, seq, clips, loose);
     if prints.is_empty() {
         return Err(EngineError::Other("none of the clips is in the open sequence".into()));
     }
@@ -659,10 +749,12 @@ pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
     }
     let project_dir = open_project_cache(s, &project)?;
     let out_dir = create_job_dir(&project_dir, || job_dir_name(kind)).map_err(|e| EngineError::Other(format!("AI cache {}: {e}", project_dir.display())))?;
+    let job_name = out_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let media = media.then(|| media_dir(s, kind, &job_name, &project));
     let id = s.next_job_id();
     let req = JobRequest { kind: kind.into(), inputs, params, out_dir: out_dir.to_string_lossy().into() };
     let settings = s.project.sequence(seq).map(|q| hash_json(&q.settings)).unwrap_or_default();
-    let fingerprint = Fingerprint { generation: s.project_generation, project, seq, settings, clips: prints };
+    let fingerprint = Fingerprint { loose, generation: s.project_generation, project, seq, settings, clips: prints };
     let keep: Vec<PathBuf> = s.ai.jobs.iter().map(|j| j.out_dir.clone()).chain([out_dir.clone()]).collect();
     let (ai_root, cap) = (project_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| project_dir.clone()), s.ai.cache_cap);
 
@@ -675,9 +767,11 @@ pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
     }
     let outcome: Arc<Mutex<Option<Ready>>> = Arc::default();
     let limits = Limits { timeout: timeout.unwrap_or(s.ai.limits.timeout).min(s.ai.limits.timeout), ..s.ai.limits };
-    let (prog, res, out) = (job.progress.clone(), job.result.clone(), outcome.clone());
+    let (prog, res, out, to) = (job.progress.clone(), job.result.clone(), outcome.clone(), media.clone());
+    let (finish_context, services) = (context.clone(), s.services.clone());
     let run = move || {
-        let beat = PathBuf::from(&req.out_dir).join(HEARTBEAT);
+        let dir = PathBuf::from(&req.out_dir);
+        let beat = dir.join(HEARTBEAT);
         let _ = std::fs::write(&beat, b"running\n");
         prune_cache(&ai_root, cap, &keep, PRUNE_MIN_AGE);
         let t0 = web_time::Instant::now();
@@ -691,36 +785,107 @@ pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
                 let _ = std::fs::write(&beat, b"running\n");
             }
         };
-        let r = filmcraft_sidecar::drive(&*client, &req, &limits, &cancelled, &mut on_progress);
+        let mut req = req;
+        // the preparation counts against the job's time limit too
+        let late = || t0.elapsed() > limits.timeout;
+        let stop = || cancelled() || late();
+        let mut scratch = Vec::new();
+        let prepared = match prepare {
+            Some(prepare) => {
+                *lock(&prog.status) = "Preparing the input".into();
+                let mut step = |f: f64| prog.done.store((f.clamp(0.0, 1.0) * 50.0) as u64, Ordering::Relaxed);
+                prepare(&dir, &stop, &mut step).map(|inputs| {
+                    scratch = inputs.clone();
+                    req.inputs = inputs;
+                })
+            }
+            None => Ok(()),
+        };
+        let r = match prepared {
+            // a cancel that came while the input was prepared stops the job before the helper is asked
+            Ok(()) if cancelled() => Err(SidecarError::Cancelled),
+            Ok(()) if late() => Err(SidecarError::Timeout(limits.timeout.as_secs())),
+            Ok(()) => {
+                let left = Limits { timeout: limits.timeout.saturating_sub(t0.elapsed()), ..limits };
+                filmcraft_sidecar::drive(&*client, &req, &left, &cancelled, &mut on_progress)
+            }
+            Err(_) if cancelled() => Err(SidecarError::Cancelled),
+            Err(_) if late() => Err(SidecarError::Timeout(limits.timeout.as_secs())),
+            Err(e) => Err(SidecarError::Local(format!("preparing the input: {e}"))),
+        };
+        // inputs made for the helper are not needed once it is done (only files in the job folder)
+        for f in scratch.iter().map(PathBuf::from).filter(|f| f.parent() == Some(dir.as_path())) {
+            let _ = std::fs::remove_file(f);
+        }
         let _ = std::fs::remove_file(&beat);
+        // results that become media leave the cache here, off the UI thread
+        let r = match (r, &to) {
+            (Ok((result, files)), Some(m)) => {
+                let total: u64 = files.iter().filter_map(|f| std::fs::symlink_metadata(f).ok()).map(|m| m.len()).sum();
+                let target = m.path();
+                let mut copied = |n: u64| {
+                    *lock(&prog.status) = format!("Copying the result to {}: {} %", target.display(), n.saturating_mul(100) / total.max(1));
+                };
+                match stage(&files, &dir, m, limits.max_result_bytes, &cancelled, &mut copied) {
+                    Ok(files) => Ok((result, files)),
+                    Err(_) if cancelled() => Err(SidecarError::Cancelled),
+                    Err(e) => Err(SidecarError::Local(format!("moving the result to {}: {e}", target.display()))),
+                }
+            }
+            (r, _) => r,
+        };
+        // the feature's own check of the result, still off the UI thread
+        let mut prepared = None;
+        let r = match (r, finish) {
+            (Ok((result, files)), Some(f)) => {
+                *lock(&prog.status) = "Checking the result".into();
+                match f(&files, &finish_context, &*services, &cancelled) {
+                    Ok(p) => {
+                        prepared = Some(p);
+                        Ok((result, files))
+                    }
+                    Err(e) => {
+                        // the staged media go: the job ends without a result
+                        if let Some(m) = &to {
+                            remove_media(&files, m);
+                        }
+                        Err(if cancelled() { SidecarError::Cancelled } else { SidecarError::Local(format!("checking the result: {e}")) })
+                    }
+                }
+            }
+            (r, _) => r,
+        };
         match r {
             // finished by `poll` once the result is applied (or dropped)
             Ok((result, files)) => {
                 *lock(&prog.status) = format!("{} result file(s) ready; applying", files.len());
                 let bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
                 let report = filmcraft_export::Report { seconds: t0.elapsed().as_secs_f64(), bytes, ..Default::default() };
-                *lock(&out) = Some(Ready { result, files, report });
-            }
-            Err(SidecarError::Cancelled) => {
-                *lock(&prog.status) = "Stopped: nothing was changed".into();
-                crate::export_tools::fail_job(&prog, &res, "stopped".to_string());
+                *lock(&out) = Some(Ready { result, files, report, prepared });
             }
             Err(e) => {
-                *lock(&prog.status) = e.to_string();
-                crate::export_tools::fail_job(&prog, &res, e.to_string());
+                // a job that ends without a result leaves nothing behind: its folder goes with the
+                // inputs, partial frames and whatever the helper wrote (a plain folder this job
+                // made, inside the checked cache; links in it are removed, never followed)
+                let _ = std::fs::remove_dir_all(&dir);
+                let m = if matches!(e, SidecarError::Cancelled) { "stopped".to_string() } else { e.to_string() };
+                *lock(&prog.status) = if m == "stopped" { "Stopped: nothing was changed".into() } else { m.clone() };
+                crate::export_tools::fail_job(&prog, &res, m);
             }
         }
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     let res = job.result.clone();
     s.jobs.push(job);
-    s.ai.jobs.push(PendingAi { job: id, kind, label: label.to_string(), fingerprint, out_dir: out_dir.clone(), outcome, context });
+    s.ai.jobs.push(PendingAi { job: id, kind, label: label.to_string(), fingerprint, out_dir: out_dir.clone(), outcome, context, media, prepared: None });
     if wait || cfg!(target_arch = "wasm32") {
         run();
         poll(s);
     } else if let Err(e) = crate::export_tools::spawn_job(s, id, &format!("filmcraft-ai-{kind}"), run) {
-        // no worker: the job was failed with the reason and must not wait to be applied
+        // no worker: the job was failed with the reason and must not wait to be applied; its
+        // folder, made for it, goes
         s.ai.jobs.retain(|j| j.job != id);
+        let _ = std::fs::remove_dir_all(&out_dir);
         return Err(e);
     }
     let dir = out_dir.to_string_lossy();
@@ -779,8 +944,8 @@ pub fn poll(s: &mut Session) {
             i += 1;
             continue;
         }
-        let pj = s.ai.jobs.remove(i);
-        let Some(ready) = lock(&pj.outcome).take() else { continue };
+        let mut pj = s.ai.jobs.remove(i);
+        let Some(mut ready) = lock(&pj.outcome).take() else { continue };
         let kept = format!("the result was not applied (kept in {})", pj.out_dir.display());
         let r = if cancelled {
             let m = format!("stopped; {kept}");
@@ -793,10 +958,24 @@ pub fn poll(s: &mut Session) {
             s.events.push(crate::Event::Toast { message, error: false });
             Err(m)
         } else {
+            // what a finisher prepared from the files names them where they are: those stay
+            if ready.prepared.is_none() {
+                relocate(s, &mut pj, &mut ready.files);
+            } else if let Some(m) = &pj.media
+                && media_dir(s, pj.kind, &m.parts.last().cloned().unwrap_or_default(), &pj.fingerprint.project).path() != m.path()
+            {
+                s.log.push(crate::panels::Level::Info, "ai", format!("{}: the result stays in {}", pj.label, m.path().display()));
+            }
+            pj.prepared = ready.prepared.take();
             match apply(s, &pj, &ready.result, &ready.files) {
                 Ok(()) => {
-                    // applied: the job folder is no longer needed
+                    // applied: the project's media were published out of it ([`JobSpec::media`]);
+                    // the job folder is no longer needed
                     let _ = std::fs::remove_dir_all(&pj.out_dir);
+                    if let Some(m) = &pj.media {
+                        ready.report.path = m.path().to_string_lossy().to_string();
+                        ready.report.extra_files = ready.files.iter().map(|f| f.to_string_lossy().to_string()).collect();
+                    }
                     Ok(ready.report)
                 }
                 Err(e) => {
@@ -806,6 +985,10 @@ pub fn poll(s: &mut Session) {
                 }
             }
         };
+        // not applied: media files go back to the job folder in the cache, their folder removed
+        if r.is_err() {
+            unstage(s, &pj, std::mem::take(&mut ready.files));
+        }
         match r {
             Ok(report) => {
                 *lock(&job.progress.status) = "Applied".into();
@@ -818,6 +1001,307 @@ pub fn poll(s: &mut Session) {
             }
         }
     }
+}
+
+// ---------- results that become project media ----------
+
+/// Where the results of one [`JobSpec::media`] job live: `root` (next to the saved project, a
+/// scratch disk or the data folder; the user's place, which may be anywhere) and the folders
+/// below it that FilmCraft makes, the last one the job's own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaDir {
+    pub root: PathBuf,
+    pub parts: Vec<String>,
+}
+
+impl MediaDir {
+    /// The job's media folder.
+    pub fn path(&self) -> PathBuf {
+        self.parts.iter().fold(self.root.clone(), |p, part| p.join(part))
+    }
+}
+
+/// Where results that become project media live (never pruned), for job folder `job` of a `kind`
+/// job: in Project Settings ▸ Scratch Disks ▸ Captured when that is set (and trusted), else next to
+/// the saved project, as `<project name> AI Media/<kind>/<job>/`; for an unsaved project
+/// `<scratch disk, or AiState::media_root, or the data folder>/AI Media/<project id>/<kind>/<job>/`.
+/// (Saving an unsaved project before the result is applied moves them next to it when that is a
+/// link on the same volume and no [`JobSpec::finish`] prepared them; otherwise they stay where
+/// they are and the project points there.) Only names the folder: the job's thread makes it
+/// ([`stage`]).
+pub fn media_dir(s: &Session, kind: &str, job: &str, project: &str) -> MediaDir {
+    let path = s.path.as_deref().filter(|_| !cfg!(target_arch = "wasm32"));
+    let saved = path.map(Path::new).and_then(Path::parent).filter(|d| !d.as_os_str().is_empty());
+    let scratch = crate::project_tools::trusted_scratch(s.project.settings.scratch.captured.as_deref(), path, &s.prefs.auto_save.scratch_folders);
+    let plain = |name: &str| -> String {
+        let n: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '\0') || c.is_control() { '_' } else { c }).collect();
+        let n = n.trim().trim_matches('.').to_string();
+        if n.is_empty() { "_".into() } else { n }
+    };
+    let (root, mut parts) = match (scratch, saved) {
+        (scratch, Some(dir)) => {
+            let name: String = s.project.name.chars().take(100).collect();
+            (scratch.unwrap_or_else(|| dir.to_path_buf()), vec![format!("{} AI Media", plain(&name))])
+        }
+        (scratch, None) => {
+            let root = scratch.or_else(|| s.ai.media_root.clone()).or_else(crate::autosave::default_data_dir).unwrap_or_else(crate::temp_dir);
+            (root, vec!["AI Media".to_string(), plain(project)])
+        }
+    };
+    parts.push(plain(kind));
+    parts.push(plain(job));
+    MediaDir { root, parts }
+}
+
+/// Make the job's media folder `m`, new and empty: the root is made with its parents when missing
+/// (it is the user's place), every folder below it must be a plain folder, never a link, and the
+/// job's own folder is made exclusively (it must not exist yet).
+fn open_media_dir(m: &MediaDir) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(&m.root)?;
+    let mut dir = m.root.clone();
+    let n = m.parts.len();
+    for (k, part) in m.parts.iter().enumerate() {
+        let next = dir.join(part);
+        if next.parent() != Some(dir.as_path()) {
+            return Err(std::io::Error::other(format!("{part}: not one plain folder name")));
+        }
+        if k + 1 == n {
+            std::fs::create_dir(&next)?;
+            let meta = std::fs::symlink_metadata(&next)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(std::io::Error::other(format!("{} is not a plain folder (a link?)", next.display())));
+            }
+        } else {
+            real_dir(&next)?;
+        }
+        dir = next;
+    }
+    Ok(dir)
+}
+
+/// Remove the job's media folder and the folders above it that FilmCraft made, each only when it
+/// is empty (another job's media stay).
+fn remove_media_dir(m: &MediaDir) {
+    for d in m.path().ancestors().take(m.parts.len()) {
+        match std::fs::remove_dir(d) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => break,
+            _ => {}
+        }
+    }
+}
+
+/// Remove staged media `files` (only those in `m`'s folder) and the folder.
+fn remove_media(files: &[PathBuf], m: &MediaDir) {
+    let dir = m.path();
+    for f in files.iter().filter(|f| f.parent() == Some(dir.as_path())) {
+        let _ = std::fs::remove_file(f);
+    }
+    remove_media_dir(m);
+}
+
+/// Whether `path` is still the file `file` was opened from (not a link or another file put in its
+/// place).
+fn is_same_file(file: &std::fs::File, path: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (file.metadata(), std::fs::symlink_metadata(path)) else { return false };
+    if !b.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (a.dev(), a.ino()) == (b.dev(), b.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        a.len() == b.len()
+    }
+}
+
+/// Publish the result file `from` (a regular file inside `root`, at most `max_bytes`: checked again
+/// on the open file) as the new file `to`, never replacing anything there: a hard link (same
+/// volume) or a copy made with `create_new`, then `from` is removed. A copy that fails or stops
+/// removes what it wrote.
+fn publish(from: &Path, to: &Path, root: &Path, max_bytes: u64, stop: &dyn Fn() -> bool, progress: &mut dyn FnMut(u64)) -> std::io::Result<()> {
+    let mut src = filmcraft_sidecar::open_result(from, root, max_bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            if !is_same_file(&src, to) {
+                let _ = std::fs::remove_file(to);
+                return Err(std::io::Error::other(format!("{} changed while it was published", from.display())));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+        // another volume (or no links there): a copy
+        Err(_) => {
+            if let Err(e) = copy_new(&mut src, to, max_bytes, stop, progress) {
+                let _ = std::fs::remove_file(to);
+                return Err(e);
+            }
+        }
+    }
+    // a source that cannot be removed stays in the cache, which is pruned
+    let _ = std::fs::remove_file(from);
+    Ok(())
+}
+
+/// Copy the open file `src` (at most `max_bytes`) to the new file `to` in 8 MB pieces, telling
+/// `progress` the bytes copied so far; stops (an error) when `stop` says so.
+fn copy_new(src: &mut std::fs::File, to: &Path, max_bytes: u64, stop: &dyn Fn() -> bool, progress: &mut dyn FnMut(u64)) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let mut src = src.take(max_bytes);
+    let mut buf = vec![0u8; 8 << 20];
+    let mut done = 0u64;
+    loop {
+        if stop() {
+            return Err(std::io::Error::other("stopped"));
+        }
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        dst.write_all(buf.get(..n).unwrap_or_default())?;
+        done = done.saturating_add(n as u64);
+        progress(done);
+    }
+    dst.sync_all()
+}
+
+/// On the job's thread: publish the result `files` (in job folder `root`) into the new media
+/// folder `m` ([`publish`]), keeping their names. On failure everything published goes back
+/// (or, failing that, is removed) and the media folder is removed.
+fn stage(
+    files: &[PathBuf],
+    root: &Path,
+    m: &MediaDir,
+    max_bytes: u64,
+    stop: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64),
+) -> std::io::Result<Vec<PathBuf>> {
+    let dir = open_media_dir(m)?;
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut before = 0u64;
+    let mut r = Ok(());
+    for f in files {
+        let Some(name) = f.file_name() else {
+            r = Err(std::io::Error::other(format!("{}: no file name", f.display())));
+            break;
+        };
+        let to = dir.join(name);
+        let size = std::fs::symlink_metadata(f).map(|m| m.len()).unwrap_or(0);
+        if let Err(e) = publish(f, &to, root, max_bytes, stop, &mut |n| progress(before.saturating_add(n))) {
+            r = Err(e);
+            break;
+        }
+        before = before.saturating_add(size);
+        moved.push((f.clone(), to));
+    }
+    match r {
+        Ok(()) => Ok(moved.into_iter().map(|(_, to)| to).collect()),
+        Err(e) => {
+            for (from, to) in moved.iter().rev() {
+                if publish(to, from, &dir, u64::MAX, &|| false, &mut |_| {}).is_err() {
+                    let _ = std::fs::remove_file(to);
+                }
+            }
+            remove_media_dir(m);
+            Err(e)
+        }
+    }
+}
+
+/// The project was saved elsewhere since the job started: move its media folder next to it,
+/// file by file as links (same volume only, never replacing anything); otherwise they stay where
+/// they are, which is logged. Runs on the UI thread: links only, no copies. Not for a result a
+/// [`JobSpec::finish`] prepared: what it opened names the files where they are, so they stay.
+fn relocate(s: &mut Session, pj: &mut PendingAi, files: &mut [PathBuf]) {
+    let Some(old) = pj.media.clone() else { return };
+    let job = pj.out_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let now = media_dir(s, pj.kind, &job, &pj.fingerprint.project);
+    if now.path() == old.path() {
+        return;
+    }
+    let (from_dir, to_dir) = (old.path(), now.path());
+    let moved = open_media_dir(&now).is_ok_and(|_| {
+        let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for f in files.iter() {
+            let to = f.file_name().map(|n| to_dir.join(n));
+            let ok = f.parent() == Some(from_dir.as_path())
+                && to.as_ref().is_some_and(|to| std::fs::hard_link(f, to).is_ok() && std::fs::File::open(f).is_ok_and(|h| is_same_file(&h, to)));
+            match to {
+                Some(to) if ok => done.push((f.clone(), to)),
+                Some(to) => {
+                    let _ = std::fs::remove_file(to);
+                    break;
+                }
+                None => break,
+            }
+        }
+        if done.len() == files.len() {
+            for (from, _) in &done {
+                let _ = std::fs::remove_file(from);
+            }
+            true
+        } else {
+            for (_, to) in &done {
+                let _ = std::fs::remove_file(to);
+            }
+            remove_media_dir(&now);
+            false
+        }
+    });
+    if !moved {
+        s.log.push(crate::panels::Level::Info, "ai", format!("{}: the result stays in {}", pj.label, from_dir.display()));
+        return;
+    }
+    remove_media_dir(&old);
+    for f in files.iter_mut() {
+        if let Some(name) = f.file_name() {
+            *f = to_dir.join(name);
+        }
+    }
+    pj.media = Some(now);
+}
+
+/// A media result that is not applied goes back to the job folder in the cache (pruned like any
+/// other result; a file that cannot go back is removed) and its media folder is removed: on a
+/// worker thread in a host that must not block.
+fn unstage(s: &mut Session, pj: &PendingAi, files: Vec<PathBuf>) {
+    let Some(m) = pj.media.clone() else { return };
+    let cache = pj.out_dir.clone();
+    let back = move || {
+        let dir = m.path();
+        for f in files.iter().filter(|f| f.parent() == Some(dir.as_path())) {
+            let back = f.file_name().is_some_and(|name| publish(f, &cache.join(name), &dir, u64::MAX, &|| false, &mut |_| {}).is_ok());
+            if !back {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        remove_media_dir(&m);
+    };
+    if s.ai.background && !cfg!(target_arch = "wasm32") {
+        if let Err(e) = std::thread::Builder::new().name("filmcraft-ai-unstage".into()).spawn(back) {
+            // no worker: the files stay in the media folder, which is said
+            s.log.push(crate::panels::Level::Warning, "ai", format!("{}: the result stays in {} ({e})", pj.label, pj.result_dir().display()));
+        }
+    } else {
+        back();
+    }
+}
+
+/// Apply a result whose `files` become project media. The job's thread has published them into
+/// [`PendingAi::media`] ([`JobSpec::media`]); `steps(paths)` run as one undo step
+/// ([`apply_atomic`]). If that fails, [`poll`] moves the files back to the cache.
+pub fn apply_with_media(s: &mut Session, pj: &PendingAi, label: &str, files: &[PathBuf], steps: impl FnOnce(Vec<PathBuf>) -> Vec<Step>) -> Result<()> {
+    let dir = pj
+        .media
+        .as_ref()
+        .map(MediaDir::path)
+        .ok_or_else(|| EngineError::Other(format!("{label}: the result was not moved to the project's AI media folder")))?;
+    if let Some(f) = files.iter().find(|f| f.parent() != Some(dir.as_path())) {
+        return Err(EngineError::Other(format!("{} is not in {}", f.display(), dir.display())));
+    }
+    apply_atomic(s, label, steps(files.to_vec()))
 }
 
 /// One step of applying a result.
@@ -839,6 +1323,8 @@ pub fn apply_atomic(s: &mut Session, label: &str, steps: Vec<Step>) -> Result<()
 fn apply(s: &mut Session, pj: &PendingAi, result: &JobResult, files: &[PathBuf]) -> Result<()> {
     match pj.kind {
         "echo" => apply_echo(s, &pj.fingerprint, result, files),
+        #[cfg(test)]
+        "testFrames" => media_tests::apply_test_frames(s, pj, files),
         k => Err(EngineError::Other(format!("results of `{k}` jobs cannot be applied by this build"))),
     }
 }
@@ -853,7 +1339,7 @@ fn echo(s: &mut Session, p: &Value) -> Result<Value> {
             params[k] = json!(n);
         }
     }
-    let spec = JobSpec { kind: "echo", label: "AI Echo", clips: &clips, params, context: Value::Null, timeout: None };
+    let spec = JobSpec { kind: "echo", label: "AI Echo", clips: &clips, params, ..Default::default() };
     start_job(s, spec, bool_p(p, "wait").unwrap_or(false))
 }
 
@@ -905,6 +1391,15 @@ fn apply_echo(s: &mut Session, fp: &Fingerprint, result: &JobResult, files: &[Pa
     apply_atomic(s, "AI Echo", vec![mark, note])
 }
 
+#[path = "ai_audio.rs"]
+pub mod audio;
+#[path = "ai_video.rs"]
+pub mod video;
+
 #[cfg(test)]
 #[path = "ai_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ai_media_tests.rs"]
+mod media_tests;

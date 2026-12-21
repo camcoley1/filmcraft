@@ -119,3 +119,49 @@ project pinned to Python 3.12). FilmCraft is its client.
 - Each feature (reframe, stems, speech enhance, beat grid and music fit, search, upscale and
   interpolate, generative extend) is its own later port step with its own acceptance tests against
   the scripted fake helper (`filmcraft_sidecar::fake`) and a real-helper smoke script.
+
+## Adding a feature
+
+The shared base (`crates/engine/src/ai.rs`, `ai_audio.rs`, `ai_video.rs`) holds everything more
+than one feature needs; a feature adds its own module (`ai_<feature>.rs`), its commands and its
+apply step, and nothing else. How it hooks in:
+
+1. **Kind and command.** Add the kind to `APPLIED_KINDS` and a match arm to `ai::apply`, and
+   register the feature's command in `ai::commands()` with the menu path the feature plan names,
+   its `enabled` calling `helper_ready(s, "<kind>")` (disabled with a reason, never missing).
+   Automation: add the command to `LONG_COMMANDS` (`crates/automation/src/long_job.rs`) so
+   `wait: true` runs as a polled job.
+2. **Refuse before starting.** Work out every target first (`audio::audio_target` /
+   `audio::targets`, `video::video_target`) and fail the command with the reason for a clip the
+   feature cannot handle, before `start_job` asks the helper or makes a folder.
+3. **Start the job** with `start_job(s, JobSpec { kind, label, clips, params, context, .. }, wait)`:
+   - `prepare`: a closure run on the job's thread, inside the job's time limit, that writes the
+     helper's input into the job folder it is given (`audio::decode_to_wav`,
+     `video::decode_frames`; both make new files only) and returns those paths. It must check the
+     `stop` callback it gets. The inputs are deleted once the helper is done.
+   - `finish`: a function run on the job's thread once the result is in place, that checks and
+     opens the result files (`video::prepare_sequence`) and returns what the apply step needs.
+     Applying then reads no files on the UI thread; it gets that value as `PendingAi::prepared`
+     (`video::prepared(pj)` for a sequence).
+   - `loose: true` when the result depends only on the media the clips play, not on where they
+     sit (stems, enhance): moving or trimming the clip then does not make the result stale.
+   - `media: true` when result files become project media. The job's thread publishes them out of
+     the cache into `<project> AI Media/<kind>/<job>/` next to the saved project (or the Captured
+     scratch disk; for an unsaved project the data folder's `AI Media/<project id>/`), so pruning
+     the cache never takes media the project uses. Publishing never replaces a file: the job's
+     folder is made exclusively, the folders above it must not be links, and each file is a hard
+     link or a `create_new` copy of a file `open_result` accepted.
+4. **Apply** in `ai::apply`'s arm: `apply_with_media` (media results) or `apply_atomic` with
+   `Step`s, so the whole result is one undo step that is rolled back whole on any failure
+   (`video::import_prepared`, then a relink with `video::shift_media_time`, which moves the source
+   In, effect and mask keyframes and clip markers with the picture).
+5. **What the base guarantees, and features must not change:** a `jobs.cancel` or a replaced
+   project that arrives before the result is applied wins, during `prepare`, while the helper
+   works and with a ready result; a job that ends without a result removes its job folder and any
+   media folder it made; a ready result that is not applied (cancelled, stale, failed apply) goes
+   back to its job folder in the cache and its media folder is removed; results wait for gestures
+   and dynamic trims; the fingerprint, cache isolation and unique job folders stay as above.
+6. **Tests** with the scripted fake helper (`filmcraft_sidecar::fake`, `ResultMode::Custom` for a
+   feature's result format): happy path, stale project, cancel, bad or oversized result, undo and
+   redo, save and reopen. `crates/engine/src/ai_media_tests.rs` drives the shared code through a
+   test-only kind (`testFrames`) and is the model for a media feature's tests.
