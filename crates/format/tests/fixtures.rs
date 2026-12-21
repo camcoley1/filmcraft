@@ -525,3 +525,27 @@ fn an_exhausted_id_space_is_refused_on_load() {
     p.next_id = Project::MAX_NEXT_ID;
     assert_eq!(decode(&encode(&p, false)).unwrap().project.next_id, Project::MAX_NEXT_ID, "the last usable next_id still opens");
 }
+
+/// A project id (fork field `Project::id`, docs/project-files.md "Fork fields") as the fork's
+/// e43ad14a build wrote it: schema 17, the id under the same key. It opens with the id, keeps it
+/// through a save and reopen, and a file without one is written exactly as before (no `id` key).
+#[test]
+fn fork_project_id_loads_and_survives_resave() {
+    const ID: &str = "0b8e7d2c-5f1a-4c3e-9d6b-2a7f8e1c4b90";
+    let mut v: serde_json::Value = serde_json::from_slice(&encode(&Project::new("Fork"), false)).unwrap();
+    assert!(v["project"].get("id").is_none(), "a project without an id writes no key");
+    v["schema_version"] = 17.into();
+    v["generator"] = "FilmCraft 0.10.0".into();
+    v["project"]["id"] = ID.into();
+    let l = decode(&serde_json::to_vec(&v).unwrap()).unwrap();
+    assert!(l.migrated());
+    assert_eq!(l.project.id, ID);
+    let again = decode(&encode(&l.project, true)).unwrap();
+    assert_eq!(again.project.id, ID);
+    assert_eq!(again.schema_version, SCHEMA_VERSION, "no schema step for the id");
+    // an older project without an id keeps none (it is given only when an AI job needs it)
+    let old = decode(&fixture("v1-edit.fcproj")).unwrap().project;
+    assert!(old.id.is_empty());
+    let saved: serde_json::Value = serde_json::from_slice(&encode(&old, false)).unwrap();
+    assert!(saved["project"].get("id").is_none());
+}

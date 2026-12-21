@@ -135,6 +135,12 @@ pub struct Project {
     /// that don't know it ignore it, which costs only the fallback.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+    /// A random UUID naming the project's AI cache folder (`<media cache>/AI/<id>/`, ADR 0003),
+    /// given when the first AI job needs it; empty until then and in older files. A fork field
+    /// (docs/project-files.md, "Fork fields"): same JSON key as the e43ad14a build wrote, no schema
+    /// step. Every build of this fork keeps it on save, with or without the `sidecar` feature.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
 }
 
 /// The absolute paths a project file keeps beside a media item's relative ones
@@ -175,6 +181,7 @@ impl Project {
             narrations: BTreeMap::new(),
             notes: String::new(),
             saved_media_paths: BTreeMap::new(),
+            id: String::new(),
         }
     }
 

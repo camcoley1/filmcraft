@@ -730,3 +730,17 @@ fn a_legacy_project_saved_by_the_editor_restores_against_its_unchanged_sources()
     assert!(reopened.sequence(ItemId(id)).is_some());
     assert_eq!(reopened.item(ItemId(21)).unwrap().name, "Today's cut");
 }
+
+/// The fork's project id (`Project::id`) survives packing into a project folder and back.
+#[test]
+fn project_id_survives_pack_and_unpack() {
+    const ID: &str = "0b8e7d2c-5f1a-4c3e-9d6b-2a7f8e1c4b90";
+    let tmp = tempdir().unwrap();
+    let mut project = filmcraft_format::decode(&fixture("v1-edit.fcproj")).unwrap().project;
+    project.id = ID.into();
+    let (source, folder, export) = (tmp.path().join("source.fcproj"), tmp.path().join("folder"), tmp.path().join("export.fcproj"));
+    fs::write(&source, filmcraft_format::encode(&project, false)).unwrap();
+    pack(&source, &folder, atomic_write_new).unwrap();
+    unpack(&folder, &export).unwrap();
+    assert_eq!(filmcraft_format::decode(&fs::read(&export).unwrap()).unwrap().project.id, ID);
+}

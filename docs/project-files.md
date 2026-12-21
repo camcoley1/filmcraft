@@ -973,3 +973,15 @@ Markers may store an optional `url` independently of their name and notes. Older
 load with an empty URL. Schema v17 prevents older builds from silently dropping links
 on save. Changing marker type retains the address. Project loading never opens it; the
 Edit Marker dialog offers explicit HTTP(S) browser opening for Web Link markers.
+
+## Fork fields
+
+This fork (camcoley1/filmcraft) keeps a few project fields that upstream FilmCraft does not know.
+Each one is an optional typed field under the JSON key the fork's e43ad14a build wrote, with no
+schema step of its own (a fork-only schema number would collide with upstream's next migration).
+Every build of the fork reads and keeps them on save; an upstream build opens the file but drops
+them when it saves.
+
+| Field | JSON key | Since | What it is |
+|---|---|---|---|
+| `Project::id` | `project.id` | port step 7 (fork M6.0, written there at schema v17) | A random UUID naming the project's AI cache folder (`<media cache>/AI/<id>/`, [ADR 0003](adr/0003-sidecar.md)). Empty, and not written, until the first AI job needs it; then the project counts as changed so the id is saved. A file with anything but a UUID there gets a new one before any folder is named after it. A project made from a template starts without one. |
