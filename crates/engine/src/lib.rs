@@ -296,6 +296,25 @@ pub trait Services: Send + Sync {
     fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
         self.list_dir(dir).map(|r| r.map(|names| names.into_iter().map(|name| media_browser::DirEntry { name, ..Default::default() }).collect()))
     }
+    /// At most `max` entries of a directory, and whether it had more (folder documents: a wide
+    /// folder is never listed in full). The default lists through [`Services::list_entries`] and
+    /// truncates; a host that cannot list folders refuses (`Unsupported`).
+    fn list_entries_capped(&self, dir: &str, max: usize) -> std::io::Result<(Vec<media_browser::DirEntry>, bool)> {
+        let mut entries =
+            self.list_entries(dir).unwrap_or_else(|| Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "this host cannot list folders")))?;
+        let more = entries.len() > max;
+        entries.truncate(max);
+        Ok((entries, more))
+    }
+    /// The real location of `path` with links resolved, so the contents of a folder document
+    /// can be kept inside it. Hosts that cannot resolve links refuse (`Unsupported`): a folder
+    /// document is then not imported rather than imported unchecked.
+    fn canonical_path(&self, _path: &str) -> std::io::Result<String> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this host cannot resolve links, so it cannot check that a folder document's files stay inside it",
+        ))
+    }
     /// Drives and network locations (Media Browser ▸ Local Drives / Network).
     fn volumes(&self) -> Vec<media_browser::Volume> {
         Vec::new()
@@ -373,6 +392,12 @@ impl Services for FsServices {
     }
     fn file_entry(&self, path: &str) -> Option<std::io::Result<media_browser::DirEntry>> {
         Some(media_browser::std_file_entry(path))
+    }
+    fn list_entries_capped(&self, dir: &str, max: usize) -> std::io::Result<(Vec<media_browser::DirEntry>, bool)> {
+        media_browser::std_list_entries_capped(dir, max)
+    }
+    fn canonical_path(&self, path: &str) -> std::io::Result<String> {
+        std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned())
     }
     fn volumes(&self) -> Vec<media_browser::Volume> {
         media_browser::std_volumes()
@@ -1931,6 +1956,8 @@ mod individual_selection_tests;
 mod interchange_auto_points_tests;
 #[cfg(test)]
 mod interchange_bin_tests;
+#[cfg(test)]
+mod interchange_bundles_tests;
 #[cfg(test)]
 mod job_spawn_tests;
 #[cfg(test)]

@@ -1234,6 +1234,17 @@ fn import_paths(
             }
             continue;
         }
+        // A Final Cut bundle or library is a folder that is one document.
+        if let Some(r) = crate::interchange::import_directory(s, &path, bin) {
+            match r {
+                Ok(r) => {
+                    sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                    reports.push(r);
+                }
+                Err(e) => errors.push(e.to_string()),
+            }
+            continue;
+        }
         // So does a timeline document or a caption file: neither is a frame.
         if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
             let imported = import_image_sequence_at_rate(s, &path, bin, image_sequence_rate);

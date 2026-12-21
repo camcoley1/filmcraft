@@ -80,8 +80,9 @@ pub const DEFAULT_COLUMNS: [&str; 5] = ["Name", "Frame Rate", "Media Duration", 
 /// Project and interchange files the browser can import: FilmCraft projects and every
 /// interchange document `file.import` reads ([`crate::interchange::EXTENSIONS`], AAF and OMF
 /// included). Avid Log Exchange (`.ale`) is left out: FilmCraft writes it (File ▸ Export) but,
-/// like Premiere, does not read it (#1292).
-const PROJECT_EXTENSIONS: [&str; 9] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi", "prproj"];
+/// like Premiere, does not read it (#1292). Final Cut bundles and libraries are folders the browser
+/// lists as one project file ([`crate::interchange::BUNDLE_EXTENSIONS`]).
+const PROJECT_EXTENSIONS: [&str; 11] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi", "prproj", "fcpxmld", "fcpbundle"];
 const CAPTION_EXTENSIONS: [&str; 3] = ["srt", "vtt", "scc"];
 const RECENT_MAX: usize = 10;
 
@@ -356,7 +357,8 @@ pub fn list(services: &dyn Services, dir: &str, filter: &str) -> std::io::Result
         .filter(|e| !e.name.starts_with('.'))
         .filter_map(|e| {
             let path = join(dir, &e.name);
-            if e.is_dir {
+            // a folder that is one document (a Final Cut bundle) is listed as a project file
+            if e.is_dir && !crate::interchange::is_bundle(&e.name) {
                 return Some(Entry { numbered: false, name: e.name, path, is_dir: true, kind: "folder", size: None, modified: e.modified });
             }
             let kind = kind_of(&e.name)?;
@@ -1101,10 +1103,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
 
 /// Directory entries through `std::fs` (the desktop host).
 pub fn std_list_entries(dir: &str) -> std::io::Result<Vec<DirEntry>> {
+    std_list_entries_capped(dir, usize::MAX).map(|(entries, _)| entries)
+}
+
+/// [`std_list_entries`] reading at most `max` entries, and whether the directory had more.
+pub fn std_list_entries_capped(dir: &str, max: usize) -> std::io::Result<(Vec<DirEntry>, bool)> {
     let dir = if dir.is_empty() { "." } else { dir };
-    let rd = std::fs::read_dir(dir)?;
-    Ok(rd
-        .flatten()
+    let mut rd = std::fs::read_dir(dir)?.flatten();
+    let first: Vec<_> = rd.by_ref().take(max).collect();
+    let more = rd.next().is_some();
+    let entries = first
+        .into_iter()
         .map(|e| {
             // follow symlinks (aliases to folders show as folders)
             let md = std::fs::metadata(e.path()).ok();
@@ -1116,7 +1125,8 @@ pub fn std_list_entries(dir: &str) -> std::io::Result<Vec<DirEntry>> {
                 modified: md.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
             }
         })
-        .collect())
+        .collect();
+    Ok((entries, more))
 }
 
 /// One file's entry through `std::fs` (the desktop host), following links as a listing does.

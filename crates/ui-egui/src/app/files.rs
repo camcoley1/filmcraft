@@ -124,6 +124,8 @@ impl FilmcraftApp {
                     .chain(filmcraft_media::AUDIO_EXTENSIONS)
                     .chain(filmcraft_media::STILL_EXTENSIONS)
                     .chain(&filmcraft_engine::interchange::EXTENSIONS)
+                    // Final Cut bundles where the system shows them as files; elsewhere their Info.fcpxml
+                    .chain(&filmcraft_engine::interchange::BUNDLE_EXTENSIONS)
                     .chain(&["srt", "vtt", "scc", "prfpset", "fcproj"])
                     .copied()
                     .collect();

@@ -17,6 +17,7 @@ only). "Tested" names the evidence.
 | Our project `.fcproj` | — | yes, schema migrations | yes, atomic, auto-save, recovery journal | migration tests | — |
 | FCP7 XML (`xmeml`) | read + write | yes | yes | round-trip tests; Premiere-exported XML slow (#461) | 75% |
 | FCPXML | read (via XtoCC) | yes | yes | round-trip tests | 80% |
+| Final Cut `.fcpxmld` bundle / `.fcpbundle` library | — | import only: a bundle's `Info.fcpxml` (media resolved inside the bundle); a library's exported `.fcpxml` / `.fcpxmld` documents only, its event database is not read | no | engine tests (`interchange_bundles_tests.rs`) | — |
 | AAF (Edit Protocol) | read + write | yes | yes (embedded / linked / consolidated) | own CFB; **never opened in Media Composer / Pro Tools** | 55% |
 | OMF 2.0 | write | no | yes | never opened in Pro Tools | 50% |
 | EDL (CMX 3600) | read + write | yes | yes | tests | 85% |
