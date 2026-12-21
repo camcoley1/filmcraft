@@ -962,3 +962,327 @@ impl MediaSource for UnsupportedVideoWithAudio {
         self.inner.audio(start, frames, sample_rate)
     }
 }
+
+/// The demo project transcribed as single-speaker words `(text, start, end)` in seconds of the
+/// first A1 clip's media.
+fn session_with(list: &[(&str, f64, f64)]) -> Session {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let a = &s.active_sequence().unwrap().audio_tracks[0].items[0];
+    let (item, sin) = (a.item, a.source_in);
+    let mut t = Transcript { language: "en".into(), ..Default::default() };
+    for (text, a, b) in list {
+        t.words.push(Word::new(*text, sin + Tick::from_seconds_f64(*a), sin + Tick::from_seconds_f64(*b)));
+    }
+    t.normalize();
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s
+}
+
+/// Pauses of 1.8 s, 1.1 s, 0.6 s and 0.3 s.
+const PAUSY: &[(&str, f64, f64)] = &[("one", 0.0, 0.3), ("two", 2.1, 2.4), ("three", 3.5, 3.8), ("four", 4.4, 4.7), ("five", 5.0, 5.3)];
+
+fn removed_ticks(r: &serde_json::Value) -> i64 {
+    r["ticks"].as_i64().unwrap()
+}
+
+#[test]
+fn each_pause_preset_removes_something_and_they_are_ordered() {
+    let mut s = session_with(PAUSY);
+    let before = s.active_sequence().unwrap().duration();
+    let mut got = Vec::new();
+    for preset in ["gentle", "balanced", "aggressive"] {
+        let r = s.execute("transcript.removePauses", json!({"preset": preset})).unwrap();
+        assert!(r["removed"].as_u64().unwrap() > 0, "{preset} removes a pause: {r}");
+        got.push((r["removed"].as_u64().unwrap(), removed_ticks(&r)));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().duration(), before, "undo restores the sequence");
+    }
+    assert!(got[0].0 < got[1].0 && got[1].0 < got[2].0, "more pauses cut: {got:?}");
+    assert!(got[0].1 < got[1].1 && got[1].1 < got[2].1, "more time cut: {got:?}");
+}
+
+#[test]
+fn default_pause_parameters_are_the_balanced_preset_without_a_guard() {
+    let mut s = session_with(PAUSY);
+    let mut run = |p: serde_json::Value| {
+        let r = s.execute("transcript.removePauses", p).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        r
+    };
+    let default = run(json!({}));
+    assert_eq!(default, run(json!({"preset": "balanced"})));
+    assert_eq!(default, run(json!({"minSeconds": 1.0, "keepSeconds": 0.15, "onsetGuardMs": 0})));
+    assert_eq!(default, run(json!({"preset": null})));
+}
+
+#[test]
+fn explicit_seconds_override_the_preset() {
+    let mut s = session_with(PAUSY);
+    let mut run = |p: serde_json::Value| {
+        let r = s.execute("transcript.removePauses", p).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        r
+    };
+    let gentle = run(json!({"preset": "gentle"}));
+    // gentle's 1.5 s threshold leaves the 1.1 s pause; an explicit minSeconds of 1.0 cuts it
+    let lower = run(json!({"preset": "gentle", "minSeconds": 1.0}));
+    assert!(lower["removed"].as_u64() > gentle["removed"].as_u64(), "{lower} vs {gentle}");
+    // gentle keeps 0.3 s each side; an explicit keepSeconds of 0 cuts more of the same pause
+    let tight = run(json!({"preset": "gentle", "keepSeconds": 0.0}));
+    assert_eq!(tight["removed"], gentle["removed"]);
+    assert!(removed_ticks(&tight) > removed_ticks(&gentle), "{tight} vs {gentle}");
+    // and an explicit guard wins over the preference
+    let guarded = run(json!({"preset": "gentle", "keepSeconds": 0.0, "onsetGuardMs": 200}));
+    assert!(removed_ticks(&guarded) < removed_ticks(&tight), "{guarded} vs {tight}");
+}
+
+#[test]
+fn malformed_removal_params_fail_before_any_change() {
+    let mut s = session_with(PAUSY);
+    let before = s.active_sequence().unwrap().clone();
+    let words_before = words(&mut s);
+    for bad in [
+        json!({"preset": "extreme"}),
+        json!({"preset": 3}),
+        json!({"preset": null, "minSeconds": -1}),
+        json!({"minSeconds": -1}),
+        json!({"keepSeconds": "x"}),
+        json!({"minSeconds": 1e30}),
+        json!({"onsetGuardMs": "40"}),
+        json!({"preset": "aggressive", "onsetGuardMs": [40]}),
+    ] {
+        assert!(s.execute("transcript.removePauses", bad.clone()).is_err(), "{bad}");
+        assert_eq!(*s.active_sequence().unwrap(), before, "{bad} changed the sequence");
+    }
+    let many: Vec<String> = (0..201).map(|i| format!("w{i}")).collect();
+    for bad in [json!("um"), json!(5), json!({}), json!(["um", 5]), json!([["um"]]), json!([null]), json!(["x".repeat(101)]), json!(many)] {
+        let e = s.execute("transcript.removeFillers", json!({"fillers": bad})).unwrap_err().to_string();
+        assert!(e.contains("fillers"), "{bad}: {e}");
+        assert_eq!(*s.active_sequence().unwrap(), before);
+    }
+    assert!(s.execute("transcript.removeFillers", json!({"fillers": ["two"], "onsetGuardMs": "x"})).is_err());
+    assert_eq!(*s.active_sequence().unwrap(), before);
+    assert_eq!(words(&mut s), words_before);
+    // a full-size list is accepted
+    let ok: Vec<String> = (0..200).map(|i| format!("w{i}")).collect();
+    assert_eq!(s.execute("transcript.removeFillers", json!({"fillers": ok})).unwrap()["removed"], 0);
+}
+
+#[test]
+fn undoing_a_filler_removal_restores_the_words_and_the_sequence() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let before = s.active_sequence().unwrap().clone();
+    let words_before = words(&mut s);
+    let r = s.execute("transcript.removeFillers", json!({"onsetGuardMs": 40})).unwrap();
+    assert_eq!(r["removed"], 1, "{r}");
+    assert!(!words(&mut s).contains(&"um".to_string()));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), before);
+    assert_eq!(words(&mut s), words_before);
+}
+
+#[test]
+fn a_phrase_filler_from_the_preference_goes_through_remove_fillers() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    // "Hello um" is contiguous (0.1 s apart); "world. Second" is a 1.2 s pause apart
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": "world second, hello um"})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1);
+    assert_eq!(words(&mut s), ["world.", "Second", "speaker", "here."]);
+}
+
+#[test]
+fn filler_list_and_onset_guard_come_from_preferences() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let get = |s: &mut Session, k: &str| s.execute("prefs.get", json!({"key": k})).unwrap();
+    assert_eq!(get(&mut s, "mediaAnalysis.onsetGuardMs"), json!(0), "no guard out of the box");
+    assert!(get(&mut s, "mediaAnalysis.fillerWords").as_str().unwrap().contains("um"));
+    // hostile values are refused
+    assert!(s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": 5})).is_err());
+    assert!(s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": "x".repeat(5000)})).is_err());
+    // a list without "um" removes nothing; a list with "hello" removes that word
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": "like, you know"})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 0);
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": " Hello , "})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1);
+    assert!(!words(&mut s).contains(&"Hello".to_string()));
+    s.execute("edit.undo", json!({})).unwrap();
+    // a blank list falls back to the built-in one; an explicit `fillers` param still wins
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": ""})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({"fillers": ["world"]})).unwrap()["removed"], 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1, "built-in um");
+    s.execute("edit.undo", json!({})).unwrap();
+    // the guard preference feeds the commands and an explicit param overrides it
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.onsetGuardMs", "value": 500})).unwrap();
+    let ticks = |s: &mut Session, p: serde_json::Value| removed_ticks(&s.execute("transcript.removePauses", p).unwrap());
+    let from_pref = ticks(&mut s, json!({"minSeconds": 1.0, "keepSeconds": 0.0}));
+    s.execute("edit.undo", json!({})).unwrap();
+    let explicit = ticks(&mut s, json!({"minSeconds": 1.0, "keepSeconds": 0.0, "onsetGuardMs": 0}));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(explicit > from_pref, "the 500 ms preference keeps more air: {explicit} vs {from_pref}");
+}
+
+/// The demo project with a different recording on A1 and A2 at the same time, as two microphones
+/// give, each transcribed as `(text, start, end)` in seconds from where both are heard.
+fn two_mics(a1: &[(&str, f64, f64)], a2: &[(&str, f64, f64)]) -> Session {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (one, two) = (&q.audio_tracks[0].items[0], &q.audio_tracks[1].items[0]);
+    let from = one.start.max(two.start);
+    let until = one.end().min(two.end());
+    assert_ne!(one.item, two.item, "two recordings");
+    let clips = [(one.item, from - one.start + one.source_in, a1), (two.item, from - two.start + two.source_in, a2)];
+    for (item, at, words) in clips {
+        let tick = |x: f64| at + Tick::from_seconds_f64(x);
+        assert!(words.iter().all(|w| from + Tick::from_seconds_f64(w.2) < until), "both clips are heard throughout");
+        let words: Vec<_> = words.iter().map(|w| json!({"text": w.0, "start": tick(w.1).0, "end": tick(w.2).0})).collect();
+        s.execute("transcript.set", json!({"item": item.0, "transcript": {"language": "en", "words": words}})).unwrap();
+    }
+    s
+}
+
+/// How much of each of A2's words is heard, over all its clips, in the recording's own time.
+fn said_on_a2(s: &Session) -> Vec<(String, Tick)> {
+    let clips = &s.active_sequence().unwrap().audio_tracks[1].items;
+    let words = &s.project.transcripts[&clips[0].item].words;
+    let heard = |w: &Word| {
+        clips
+            .iter()
+            .map(|c| (w.end.min(c.source_in + Tick((c.duration.0 as f64 * c.speed).round() as i64)) - w.start.max(c.source_in)).max(Tick::ZERO))
+            .fold(Tick::ZERO, |a, b| a + b)
+    };
+    words.iter().map(|w| (w.text.clone(), heard(w))).collect()
+}
+
+/// The sequence transcript shows one track's words at a time, but a cut takes every track: speech
+/// it does not show is never cut into.
+#[test]
+fn removing_pauses_keeps_what_the_other_microphone_says() {
+    let mut s = two_mics(&[("one", 0.0, 0.3), ("two", 4.0, 4.3)], &[("meanwhile", 1.7, 2.3)]);
+    assert_eq!(words(&mut s), ["one", "two"], "the premise: the transcript shows only A1");
+    let before = said_on_a2(&s);
+    assert_eq!(before.len(), 1);
+    let r = s.execute("transcript.removePauses", json!({})).unwrap();
+    assert_eq!(said_on_a2(&s), before);
+    assert_eq!(r["removed"], 2, "the silence on each side of it still goes: {r}");
+}
+
+#[test]
+fn removing_fillers_keeps_what_the_other_microphone_says() {
+    let a1 = [("so", 0.0, 0.3), ("um", 1.0, 1.6), ("then", 2.5, 2.8)];
+    for (a2, removed) in [
+        // over the end of the filler: only the part before it goes
+        (("yes", 1.4, 2.0), 1),
+        // over all of it: nothing can go
+        (("exactly", 0.8, 2.0), 0),
+    ] {
+        let mut s = two_mics(&a1, &[a2]);
+        let before = said_on_a2(&s);
+        let r = s.execute("transcript.removeFillers", json!({})).unwrap();
+        assert_eq!(said_on_a2(&s), before, "{a2:?}");
+        assert_eq!(r["removed"], removed, "{a2:?}: {r}");
+    }
+    // the other microphone picking up the same filler is no reason to keep it
+    let mut s = two_mics(&a1, &[("um", 1.02, 1.62)]);
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1);
+    assert!(!words(&mut s).contains(&"um".to_string()));
+}
+
+#[test]
+fn fillers_far_apart_are_separate_cuts() {
+    let mut s = two_mics(&[("um", 0.5, 0.8), ("uh", 4.0, 4.3)], &[]);
+    let r = s.execute("transcript.removeFillers", json!({})).unwrap();
+    assert!(removed_ticks(&r) < Tick::from_seconds_f64(1.0).0, "only the two fillers go, not the time between them: {r}");
+}
+
+/// A clip can start or end inside a word. The transcript leaves the word out when less than half of
+/// it is left, but that part is still heard.
+#[test]
+fn removing_pauses_keeps_the_parts_of_words_at_clip_edges() {
+    let mut s = two_mics(&[("one", 0.0, 0.3), ("two", 4.0, 4.3)], &[("tail", 0.4, 1.2), ("onset", 2.9, 3.7)]);
+    let sec = Tick::from_seconds_f64;
+    s.edit_sequence("Trim", |q, _, _| {
+        let c = &mut q.audio_tracks[1].items[0];
+        (c.start, c.source_in, c.duration) = (c.start + sec(1.0), c.source_in + sec(1.0), sec(2.1));
+        Ok(())
+    })
+    .unwrap();
+    let before = said_on_a2(&s);
+    assert!(before.iter().all(|w| w.1 > Tick::ZERO && w.1 < sec(0.4)), "the premise: less than half of each is left: {before:?}");
+    let r = s.execute("transcript.removePauses", json!({})).unwrap();
+    assert_eq!(said_on_a2(&s), before);
+    assert_eq!(r["removed"], 1, "the silence between them still goes: {r}");
+}
+
+/// A filler cut on frame boundaries leaves a sliver of the filler, which is not speech to keep: the
+/// pause around it still goes whole.
+#[test]
+fn a_sliver_of_a_removed_filler_does_not_split_its_pause() {
+    let mut s = two_mics(&[("one", 0.0, 0.3), ("um", 1.03, 1.55), ("two", 2.6, 2.9)], &[]);
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1);
+    assert_eq!(s.execute("transcript.removePauses", json!({})).unwrap()["removed"], 1);
+    let w = crate::transcript::sequence_words(&s);
+    assert_eq!(w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+    assert!(w[1].start - w[0].end < Tick::from_seconds_f64(0.5), "{w:?}");
+}
+
+/// A phrase filler on a track the transcript hides is speech to keep, all of it or whatever part is
+/// heard: only a filler that is a word of its own may go with the one shown.
+#[test]
+fn a_hidden_phrase_filler_is_never_cut_into() {
+    let sec = Tick::from_seconds_f64;
+    let you_know = [("you", 1.2, 1.5), ("know", 1.6, 1.9)];
+    for (what, a2, length, speed) in [
+        ("whole", you_know, None, 1.0),
+        ("without its second word", you_know, Some(1.55), 1.0),
+        ("only the start of its first word", you_know, Some(1.3), 1.0),
+        ("slowed, so its words are far apart", [("you", 0.55, 0.75), ("know", 1.05, 1.3)], None, 0.5),
+    ] {
+        let mut s = two_mics(&[("so", 0.0, 0.3), ("um", 1.0, 1.6), ("then", 4.0, 4.3)], &a2);
+        s.edit_sequence("Trim", |q, _, _| {
+            let c = &mut q.audio_tracks[1].items[0];
+            c.duration = length.map_or(c.duration, sec);
+            c.speed = speed;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": "um, you know"})).unwrap();
+        let before = said_on_a2(&s);
+        assert!(before[0].1 > Tick::ZERO, "{what}: the premise");
+        for command in ["transcript.removeFillers", "transcript.removePauses"] {
+            let r = s.execute(command, json!({})).unwrap();
+            assert_eq!(r["removed"].as_u64().map(|n| n > 0), Some(true), "{what}: {command} still cuts around it: {r}");
+            assert_eq!(said_on_a2(&s), before, "{what}: {command}");
+        }
+    }
+}
+
+/// "you" and "know" are both under A1, but the word said between them is not: they are no "you know".
+#[test]
+fn a_phrase_filler_does_not_skip_a_word_the_other_track_shows() {
+    let mut s = two_mics(&[("so", 0.0, 0.3), ("um", 0.6, 0.9), ("then", 2.5, 2.8)], &[("you", 0.7, 1.0), ("really", 1.05, 1.35), ("know", 1.4, 1.7)]);
+    let sec = Tick::from_seconds_f64;
+    s.edit_sequence("Leave a gap on A1", |q, ctx, _| {
+        let items = &mut q.audio_tracks[0].items;
+        let mut rest = items[0].clone();
+        (rest.start, rest.source_in, rest.duration) = (rest.start + sec(1.4), rest.source_in + sec(1.4), rest.duration - sec(1.4));
+        rest.link = None;
+        rest.id = filmcraft_project::ClipId(*ctx.next_id);
+        *ctx.next_id += 1;
+        items[0].duration = sec(1.0);
+        items.insert(1, rest);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(words(&mut s), ["so", "um", "really", "then"], "the premise");
+    let before = said_on_a2(&s);
+    let r = s.execute("transcript.removeFillers", json!({"fillers": ["um", "you know"]})).unwrap();
+    assert_eq!(said_on_a2(&s), before);
+    assert_eq!(r["removed"], 1, "the part of the filler before it still goes: {r}");
+}
