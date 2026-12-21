@@ -791,3 +791,46 @@ fn hostile_clip_positions_are_refused() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Publishing across volumes copies (with `create_new`) and removes the source; a file already at
+/// the target is left alone. Runs where `/dev/shm` is another file system than the temporary
+/// folder (Linux); elsewhere the same calls take the link path, which the tests above cover.
+#[test]
+fn publishing_across_volumes_copies_and_never_replaces() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let shm = Path::new("/dev/shm");
+        let root = tmp_dir("ai-media-volumes");
+        let other_volume = std::fs::metadata(shm).is_ok_and(|m| std::fs::metadata(&root).is_ok_and(|r| r.dev() != m.dev()));
+        if !other_volume {
+            eprintln!("skipped: /dev/shm is not another file system here");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let job = shm.join(format!("filmcraft-ai-volumes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&job);
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(job.join("a.png"), vec![7u8; 10_000]).unwrap();
+        let files = vec![job.canonicalize().unwrap().join("a.png")];
+        let m = super::MediaDir { root: root.join("data"), parts: vec!["AI Media".into(), "k".into(), "j".into()] };
+        let mut seen = 0;
+        let out = super::stage(&files, &job, &m, 1 << 20, &|| false, &mut |n| seen = n).unwrap();
+        assert_eq!(std::fs::read(&out[0]).unwrap(), vec![7u8; 10_000]);
+        assert_eq!(seen, 10_000, "the copy reported its progress");
+        assert!(!files[0].exists(), "moved, not copied");
+        // a file in the way of a copy is never replaced
+        std::fs::write(job.join("a.png"), b"again").unwrap();
+        let m2 = super::MediaDir { root: root.join("data"), parts: vec!["AI Media".into(), "k".into(), "j2".into()] };
+        std::fs::create_dir_all(m2.path().parent().unwrap()).unwrap();
+        assert!(super::publish(&files[0], &out[0], &job, 1 << 20, &|| false, &mut |_| {}).is_err());
+        assert_eq!(std::fs::read(&out[0]).unwrap(), vec![7u8; 10_000], "left alone");
+        // a stopped copy leaves nothing at the target
+        let stopped = root.join("stopped.png");
+        assert!(super::publish(&files[0], &stopped, &job, 1 << 20, &|| true, &mut |_| {}).is_err());
+        assert!(!stopped.exists());
+        assert!(files[0].exists(), "the source stays when the copy did not finish");
+        let _ = std::fs::remove_dir_all(&job);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

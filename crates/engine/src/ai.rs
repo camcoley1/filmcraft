@@ -1131,9 +1131,11 @@ fn publish(from: &Path, to: &Path, root: &Path, max_bytes: u64, stop: &dyn Fn() 
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
-        // another volume (or no links there): a copy
+        // another volume (or no links there): a copy into a file made new here (a file that is
+        // there already makes this fail, and is left alone)
         Err(_) => {
-            if let Err(e) = copy_new(&mut src, to, max_bytes, stop, progress) {
+            let dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+            if let Err(e) = copy_new(&mut src, dst, max_bytes, stop, progress) {
                 let _ = std::fs::remove_file(to);
                 return Err(e);
             }
@@ -1144,11 +1146,10 @@ fn publish(from: &Path, to: &Path, root: &Path, max_bytes: u64, stop: &dyn Fn() 
     Ok(())
 }
 
-/// Copy the open file `src` (at most `max_bytes`) to the new file `to` in 8 MB pieces, telling
-/// `progress` the bytes copied so far; stops (an error) when `stop` says so.
-fn copy_new(src: &mut std::fs::File, to: &Path, max_bytes: u64, stop: &dyn Fn() -> bool, progress: &mut dyn FnMut(u64)) -> std::io::Result<()> {
+/// Copy the open file `src` (at most `max_bytes`) into `dst`, a file just made, in 8 MB pieces,
+/// telling `progress` the bytes copied so far; stops (an error) when `stop` says so.
+fn copy_new(src: &mut std::fs::File, mut dst: std::fs::File, max_bytes: u64, stop: &dyn Fn() -> bool, progress: &mut dyn FnMut(u64)) -> std::io::Result<()> {
     use std::io::{Read, Write};
-    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
     let mut src = src.take(max_bytes);
     let mut buf = vec![0u8; 8 << 20];
     let mut done = 0u64;
@@ -1225,17 +1226,16 @@ fn relocate(s: &mut Session, pj: &mut PendingAi, files: &mut [PathBuf]) {
     let moved = open_media_dir(&now).is_ok_and(|_| {
         let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
         for f in files.iter() {
-            let to = f.file_name().map(|n| to_dir.join(n));
-            let ok = f.parent() == Some(from_dir.as_path())
-                && to.as_ref().is_some_and(|to| std::fs::hard_link(f, to).is_ok() && std::fs::File::open(f).is_ok_and(|h| is_same_file(&h, to)));
-            match to {
-                Some(to) if ok => done.push((f.clone(), to)),
-                Some(to) => {
-                    let _ = std::fs::remove_file(to);
-                    break;
-                }
-                None => break,
+            let Some(to) = f.file_name().map(|n| to_dir.join(n)) else { break };
+            // only a link this made is ever removed again: never a file that was there
+            if f.parent() != Some(from_dir.as_path()) || std::fs::hard_link(f, &to).is_err() {
+                break;
             }
+            if !std::fs::File::open(f).is_ok_and(|h| is_same_file(&h, &to)) {
+                let _ = std::fs::remove_file(&to);
+                break;
+            }
+            done.push((f.clone(), to));
         }
         if done.len() == files.len() {
             for (from, _) in &done {
