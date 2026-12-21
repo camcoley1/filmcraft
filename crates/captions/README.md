@@ -31,6 +31,19 @@ frame, colour, background box, outline, alignment, top/middle/bottom anchor and 
 rasterises it to a small premultiplied linear-light RGBA overlay. `filmcraft-render` composites the
 overlays of visible caption tracks over the finished frame (Program monitor and export burn-in).
 
+`burn::render_caption_at_time` draws a caption at a timeline time with the track's word
+animation (`docs/captions.md`, Animated captions): the highlight colour on the word being spoken
+(by its word timing, or by its share of the caption's length without timings, as
+`burn::render_caption_at` does), or a karaoke, word pop or boxed word animation for captions whose
+`words` spell their text. Each line is laid out once, exactly as for a static caption, and its
+glyphs are split per word by their cluster offsets in one pass, so words never shift between
+frames. The overlay's size is fixed for the whole caption: it leaves room for a popped word from
+the widest line and for the box pad, and is clipped to the frame; past the pixel cap an animated
+caption is drawn statically. Lines far outside the overlay are not laid out (their words still
+count), and a word left without a timing is drawn as a static caption would draw it.
+`sequence_overlays` (used by both the Program monitor and export) always draws at the frame's
+time. The caption file writers ignore the style and word timings.
+
 Text is set in **Inter SemiBold** (`assets/fonts/Inter-SemiBold.ttf`, SIL OFL 1.1, attributed in
 `ATTRIBUTION.md`) by the `filmcraft-text` engine: shaped with kerning and ligatures, bidi-ordered,
 and drawn from its sub-pixel positioned glyph cache.

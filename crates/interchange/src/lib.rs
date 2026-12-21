@@ -432,6 +432,7 @@ pub(crate) fn bound_sequence_times(imported: &mut Imported, report: &mut Report)
                 Some(d) => {
                     changed += usize::from(d != c.duration);
                     c.duration = d;
+                    c.clamp_words();
                     true
                 }
                 None => false,
@@ -889,7 +890,7 @@ FCM: NON-DROP FRAME
 ";
 
     fn caption(id: u64, start: Tick, duration: Tick) -> Caption {
-        Caption { id: ClipId(id), start, duration, text: "c".into(), speaker: None, cue_id: None, settings: String::new() }
+        Caption { id: ClipId(id), start, duration, text: "c".into(), speaker: None, cue_id: None, settings: String::new(), words: Vec::new() }
     }
 
     /// The repairs besides leaving out a clip that starts past the range (the FCPXML integration

@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use filmcraft_project::{Caption, ClipId, ItemId, Sequence, TrackId, Transcript};
+use filmcraft_project::{Caption, ClipId, ItemId, Sequence, TrackId, Transcript, WordTiming};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::EditCtx;
@@ -525,18 +525,51 @@ pub fn caption_blocks(words: &[SeqWord], rules: &CaptionRules, rate: FrameRate) 
     out
 }
 
-/// Caption blocks as captions (ids from `ctx`).
-pub fn blocks_to_captions(blocks: &[CaptionBlock], ctx: &mut EditCtx) -> Vec<Caption> {
+/// The caption word timings of one transcript word: one per whitespace-separated token (a
+/// recogniser token such as "New York" becomes two words sharing its time evenly), none for an
+/// empty token. This keeps the timings in step with the caption text, which shows every token.
+fn word_timings(w: &SeqWord) -> Vec<WordTiming> {
+    let tokens: Vec<&str> = w.text.split_whitespace().collect();
+    let Ok(n) = i64::try_from(tokens.len()) else { return Vec::new() };
+    if n == 0 {
+        return Vec::new();
+    }
+    let total = (w.end - w.start).max(Tick::ZERO);
+    let each = Tick(total.0 / n);
+    tokens
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let start = w.start + Tick(each.0.saturating_mul(i as i64));
+            // the last token takes the remainder so the word keeps its end
+            let duration = if i + 1 == tokens.len() { w.start + total - start } else { each };
+            WordTiming::new(start, duration, *t)
+        })
+        .collect()
+}
+
+/// Caption blocks as captions (ids from `ctx`). `words` are the words the blocks were made from
+/// (as passed to [`caption_blocks`]): each caption gets its words' timings for animated captions,
+/// clamped into the caption (blocks are frame-snapped). A block whose word range does not fit
+/// `words`, or whose words do not spell its text, gets no timings.
+pub fn blocks_to_captions(blocks: &[CaptionBlock], words: &[SeqWord], ctx: &mut EditCtx) -> Vec<Caption> {
     blocks
         .iter()
-        .map(|b| Caption {
-            id: ClipId(ctx.alloc()),
-            start: b.start,
-            duration: b.end - b.start,
-            text: b.text.clone(),
-            speaker: b.speaker.clone(),
-            cue_id: None,
-            settings: String::new(),
+        .map(|b| {
+            let timed = words.get(b.words.clone()).unwrap_or(&[]);
+            let mut c = Caption {
+                id: ClipId(ctx.alloc()),
+                start: b.start,
+                duration: b.end - b.start,
+                text: b.text.clone(),
+                speaker: b.speaker.clone(),
+                cue_id: None,
+                settings: String::new(),
+                words: timed.iter().flat_map(word_timings).collect(),
+            };
+            c.reconcile_words();
+            c.clamp_words();
+            c
         })
         .collect()
 }

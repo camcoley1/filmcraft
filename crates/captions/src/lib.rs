@@ -55,6 +55,7 @@ pub fn track_from_document(doc: &Document, id: TrackId, name: &str, format: Capt
             speaker: c.speaker.clone(),
             cue_id: c.id.clone(),
             settings: c.settings.clone(),
+            words: Vec::new(),
         })
         .collect();
     t.sort();
@@ -106,5 +107,89 @@ mod tests {
         assert_eq!(track_format(Format::Mcc), CaptionFormat::Cea708);
         assert_eq!(track_format(Format::Stl), CaptionFormat::Teletext);
         assert_eq!(track_format(Format::Srt), CaptionFormat::Subtitle);
+    }
+
+    fn ms(v: i64) -> filmcraft_time::Tick {
+        filmcraft_time::Tick(v * (filmcraft_time::TICKS_PER_SECOND / 1000))
+    }
+
+    /// Two captions as Create Captions makes them: word-timed, on a track with an animation.
+    fn animated_track() -> CaptionTrack {
+        use filmcraft_project::{CaptionAnimation, WordTiming};
+        let mut t = CaptionTrack::new(TrackId(7), "Transcript".into(), CaptionFormat::Subtitle);
+        t.style.animation = CaptionAnimation::KaraokeHighlight { highlight_color: [255, 255, 0, 255] };
+        t.style.highlight = Some([255, 200, 0, 255]);
+        for (i, (start, text, words)) in [
+            (500, "Hello there,\nfriend.", vec![(500, "Hello"), (900, "there,"), (1400, "friend.")]),
+            (2500, "Second <i>line</i>", vec![(2500, "Second"), (3000, "line")]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.captions.push(Caption {
+                id: ClipId(10 + i as u64),
+                start: ms(start),
+                duration: ms(1500),
+                text: text.into(),
+                speaker: (i == 1).then(|| "Ann".to_string()),
+                cue_id: None,
+                settings: String::new(),
+                words: words.into_iter().map(|(s, w)| WordTiming::new(ms(s), ms(400), w)).collect(),
+            });
+        }
+        assert!(t.captions.iter().all(Caption::words_match_text));
+        t
+    }
+
+    /// A caption split at a word boundary writes its markup into both halves' cues.
+    #[test]
+    fn a_word_split_keeps_entities_and_overrides_in_exported_files() {
+        use filmcraft_project::WordTiming;
+        let mut c = Caption {
+            id: ClipId(1),
+            start: ms(0),
+            duration: ms(3000),
+            text: "{\\an8}Fish &amp; <i>chips today</i>".into(),
+            speaker: None,
+            cue_id: None,
+            settings: String::new(),
+            words: [(0, "Fish"), (500, "&"), (1000, "chips"), (2000, "today")].iter().map(|(s, w)| WordTiming::new(ms(*s), ms(400), *w)).collect(),
+        };
+        let (text, words) = c.split_words_at(ms(1500)).unwrap();
+        c.duration = ms(1500);
+        let right = Caption { id: ClipId(2), start: ms(1500), duration: ms(1500), text, words, ..c.clone() };
+        let mut t = CaptionTrack::new(TrackId(1), "S".into(), CaptionFormat::Subtitle);
+        t.captions = vec![c, right];
+        let doc = document_from_track(&t, filmcraft_time::Tick::ZERO);
+        assert_eq!(
+            vtt::write(&doc),
+            "WEBVTT\n\n00:00:00.000 --> 00:00:01.500\n{\\an8}Fish &amp; <i>chips</i>\n\n00:00:01.500 --> 00:00:03.000\n{\\an8}<i>today</i>\n\n"
+        );
+        assert!(srt::write(&doc).contains("{\\an8}<i>today</i>"));
+    }
+
+    /// Word timings, a highlight and an animation change no caption file, before or after a
+    /// project save and reopen.
+    #[test]
+    fn word_timings_and_animations_do_not_change_caption_files() {
+        let animated = animated_track();
+        // the same track without word timing or animation
+        let mut plain = animated.clone();
+        plain.style = Default::default();
+        for c in &mut plain.captions {
+            c.words.clear();
+        }
+        let mut p = filmcraft_project::Project::new("t");
+        let seq = p.new_sequence("s", Default::default(), 1, 1, None);
+        p.sequence_mut(seq).unwrap().caption_tracks.push(animated.clone());
+        let reopened = filmcraft_project::Project::from_json(&p.to_json()).unwrap();
+        let reopened = reopened.sequence(seq).unwrap().caption_tracks[0].clone();
+        assert_eq!(reopened, animated, "words, highlight and animation survive save and reopen");
+        let opts = write_options(true, Some(FrameRate::FPS_29_97));
+        for format in Format::ALL {
+            let want = write(&document_from_track(&plain, filmcraft_time::Tick::ZERO), format, opts);
+            assert_eq!(write(&document_from_track(&animated, filmcraft_time::Tick::ZERO), format, opts), want, "{format:?}");
+            assert_eq!(write(&document_from_track(&reopened, filmcraft_time::Tick::ZERO), format, opts), want, "{format:?}");
+        }
     }
 }

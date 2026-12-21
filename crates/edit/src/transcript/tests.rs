@@ -443,3 +443,60 @@ fn indexed_word_lookup_bounds_work_after_a_long_transcript() {
     words[0].end = Tick(gap + 64);
     check(WordLookup::new(words), Some(0));
 }
+
+#[test]
+fn created_captions_carry_the_transcript_word_timings() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let rules = CaptionRules::default();
+    let b = caption_blocks(&w, &rules, R);
+    let mut next = 1000;
+    let mut ctx = EditCtx { next_id: &mut next, media_duration: &media_dur, media_start: &|_| Tick::ZERO, min_duration: R.frame_duration() };
+    let caps = blocks_to_captions(&b, &w, &mut ctx);
+    assert_eq!(caps.len(), b.len());
+    // every caption is word-timed, its words spell its text and lie inside it
+    for (c, blk) in caps.iter().zip(&b) {
+        assert!(c.words_match_text(), "{c:?}");
+        assert_eq!(c.words.len(), blk.words.len());
+        assert!(c.words.iter().all(|x| x.start >= c.start && x.end() <= c.end()), "{c:?}");
+        // words keep their transcript times except where frame snapping clipped the caption
+        for (x, sw) in c.words.iter().zip(&w[blk.words.clone()]) {
+            assert_eq!(x.text, sw.text);
+            assert_eq!(x.start, sw.start.clamp(c.start, c.end()));
+            assert_eq!(x.end(), sw.end.clamp(c.start, c.end()));
+        }
+    }
+    let all: Vec<&str> = caps.iter().flat_map(|c| c.words.iter().map(|x| x.text.as_str())).collect();
+    assert_eq!(all, w.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), "every word once, in order");
+    // a word range that does not fit the words (stale blocks) gives no timings, never a panic
+    let mut stale = b.clone();
+    stale[0].words = 5..999;
+    let caps = blocks_to_captions(&stale, &w, &mut ctx);
+    assert!(caps[0].words.is_empty());
+    assert!(caps[1].words_match_text());
+}
+
+#[test]
+fn transcript_words_with_spaces_or_no_text_keep_captions_animated() {
+    // a recogniser token holding two words, and an empty token
+    let word = |text: &str, a: f64, b: f64| SeqWord {
+        text: text.into(),
+        start: s(a),
+        end: s(b),
+        clip: ClipId(1),
+        item: MEDIA,
+        index: 0,
+        track: 0,
+        speaker: None,
+        confidence: 1.0,
+    };
+    let w = vec![word("I", 0.0, 0.2), word("love", 0.2, 0.5), word("New York", 0.5, 1.1), word("", 1.1, 1.2), word("pizza.", 1.2, 1.7)];
+    let b = caption_blocks(&w, &CaptionRules::default(), R);
+    assert_eq!(b.len(), 1, "{b:?}");
+    let mut next = 1000;
+    let mut ctx = EditCtx { next_id: &mut next, media_duration: &media_dur, media_start: &|_| Tick::ZERO, min_duration: R.frame_duration() };
+    let caps = blocks_to_captions(&b, &w, &mut ctx);
+    let c = &caps[0];
+    assert!(c.words_match_text(), "{c:?}");
+    let got: Vec<(&str, Tick, Tick)> = c.words.iter().map(|x| (x.text.as_str(), x.start, x.end())).collect();
+    assert_eq!(got, [("I", s(0.0), s(0.2)), ("love", s(0.2), s(0.5)), ("New", s(0.5), s(0.8)), ("York", s(0.8), s(1.1)), ("pizza.", s(1.2), s(1.7))]);
+}

@@ -13,7 +13,7 @@ use craft::ui::list::{LeadAlign, LeadColumn, List, ListRow, RowEvent};
 use craft::ui::pickers::Select;
 use craft::ui::style::SurfaceKind;
 use craft::ui::text::{FieldLook, TextField};
-use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
+use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionAnimation, CaptionFormat, vertical_safe_margin};
 
 /// Shows the track font picker and returns a committed family.
 pub(super) fn font_picker(ui: &mut egui::Ui, font: &str) -> Option<String> {
@@ -327,6 +327,37 @@ fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &St
         if MenuItem::new(tl!("Paste Track Style")).enabled(menu.can_paste).automation_key("text.captions.style.paste").show(ui).ran {
             actions.push(("captions.pasteStyle".into(), json!({"track": track})));
         }
+        craft::ui::display::Divider::horizontal().show(ui);
+        // word animations for captions with word timings (Create Captions fills them), and the
+        // 9:16 safe-area positions
+        let st = &tr.style;
+        Menu::submenu_row_keyed(ui, tl!("Word Animation"), "text.captions.style.animation", true, None, |ui, _| {
+            for a in CaptionAnimation::presets() {
+                let label = match a {
+                    CaptionAnimation::None => tl!("Static"),
+                    CaptionAnimation::KaraokeHighlight { .. } => tl!("Karaoke"),
+                    CaptionAnimation::WordPop { .. } => tl!("Word Pop"),
+                    CaptionAnimation::Boxed { .. } => tl!("Boxed Word"),
+                };
+                let item =
+                    MenuItem::new(label).check(st.animation.name() == a.name()).automation_key(format!("text.captions.style.animation.option.{}", a.name()));
+                if item.show(ui).ran {
+                    actions.push(("captions.setStyle".into(), json!({"track": track, "animation": a.name()})));
+                }
+            }
+        });
+        Menu::submenu_row_keyed(ui, tl!("9:16 Safe Area"), "text.captions.style.safeArea", true, None, |ui, _| {
+            for (a, name, label) in [
+                (CaptionAnchor::Top, "top", tl!("Safe Top")),
+                (CaptionAnchor::Middle, "middle", tl!("Safe Middle")),
+                (CaptionAnchor::Bottom, "bottom", tl!("Safe Bottom")),
+            ] {
+                let on = st.anchor == a && vertical_safe_margin(a).is_none_or(|m| (st.margin - m).abs() < 1e-4);
+                if MenuItem::new(label).check(on).automation_key(format!("text.captions.style.safeArea.{name}")).show(ui).ran {
+                    actions.push(("captions.setStyle".into(), json!({"track": track, "safeArea": name})));
+                }
+            }
+        });
         craft::ui::display::Divider::horizontal().show(ui);
         if MenuItem::new(tl!("Save Current Style as Preset…")).automation_key("text.captions.style.preset.openSave").show(ui).ran {
             actions.push((OPEN_PRESET_SAVE.into(), json!({"track": track})));

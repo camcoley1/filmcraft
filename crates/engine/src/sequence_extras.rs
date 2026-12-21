@@ -491,7 +491,7 @@ pub(crate) fn close_sequence_gap(q: &mut Sequence, g: TimeRange, markers: bool) 
     }
     for t in &mut q.caption_tracks {
         for c in t.captions.iter_mut().filter(|c| c.start >= g.end()) {
-            c.start -= g.duration;
+            c.shift(Tick::ZERO - g.duration);
         }
     }
     if markers {
