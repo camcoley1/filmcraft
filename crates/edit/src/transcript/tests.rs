@@ -188,11 +188,11 @@ fn pauses_are_found_and_removed_in_one_pass() {
     let mut q = whole();
     let w = sequence_words(&q, &transcripts(), Some);
     // only the 2 s pause after "show." is ≥ 1 s; 0.1 s is kept on each side
-    let p = find_pauses(&w, s(1.0), s(0.1), onset_guard(DEFAULT_ONSET_GUARD_MS), R);
+    let p = find_pauses(&w, &[], s(1.0), s(0.1), onset_guard(DEFAULT_ONSET_GUARD_MS), R);
     assert_eq!(p.len(), 1);
     assert_eq!((p[0].start, p[0].end()), (s(1.80), s(3.60)));
     // 0.4 s threshold also finds 5.90→6.40 and 7.60→8.00
-    let p2 = find_pauses(&w, s(0.4), s(0.1), onset_guard(DEFAULT_ONSET_GUARD_MS), R);
+    let p2 = find_pauses(&w, &[], s(0.4), s(0.1), onset_guard(DEFAULT_ONSET_GUARD_MS), R);
     assert_eq!(p2.len(), 3);
     let mut next = 1000;
     let mut ctx = EditCtx { next_id: &mut next, media_duration: &media_dur, media_start: &|_| Tick::ZERO, min_duration: R.frame_duration() };
@@ -204,7 +204,7 @@ fn pauses_are_found_and_removed_in_one_pass() {
     // the long pause is now 0.2 s
     assert_eq!(w2[4].start - w2[3].end, s(0.2));
     assert_eq!(w2.last().unwrap().end, s(10.0) - removed);
-    assert!(find_pauses(&w2, s(0.4), s(0.1), onset_guard(DEFAULT_ONSET_GUARD_MS), R).is_empty());
+    assert!(find_pauses(&w2, &[], s(0.4), s(0.1), onset_guard(DEFAULT_ONSET_GUARD_MS), R).is_empty());
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn fillers_are_found_with_phrases_and_removed() {
     more.push("You know".into());
     more.push("you".into());
     assert_eq!(find_fillers(&w, &more), vec![4..5, 15..16, 18..20]);
-    let ranges = filler_ranges(&w, &hits, onset_guard(DEFAULT_ONSET_GUARD_MS), R);
+    let ranges = filler_ranges(&w, &hits, &[], onset_guard(DEFAULT_ONSET_GUARD_MS), R);
     // "Um," 3.70–4.00 → nearest frames 3.68–4.00; "uh" 8.20–8.50 → 8.20–8.48
     assert_eq!(ranges.iter().map(|r| (r.start, r.end())).collect::<Vec<_>>(), vec![(s(3.68), s(4.00)), (s(8.20), s(8.48))]);
     let mut next = 1000;
@@ -459,31 +459,31 @@ fn onset_guard_clamps_hostile_values() {
 fn a_pause_cut_stays_the_guard_away_from_both_neighbours() {
     let w = [word("a", 0.0, 1.0), word("b", 3.0, 3.5)];
     // no guard and no keep: the cut is the whole gap, touching the onset of "b"
-    let naive = find_pauses(&w, s(1.0), Tick::ZERO, Tick::ZERO, R);
+    let naive = find_pauses(&w, &[], s(1.0), Tick::ZERO, Tick::ZERO, R);
     assert_eq!((naive[0].start, naive[0].end()), (w[0].end, w[1].start));
     // a 50 ms guard keeps at least that much air on both sides, on frame boundaries
-    let g = find_pauses(&w, s(1.0), Tick::ZERO, s(0.05), R);
+    let g = find_pauses(&w, &[], s(1.0), Tick::ZERO, s(0.05), R);
     assert!(g[0].start >= w[0].end + s(0.05) && g[0].end() <= w[1].start - s(0.05), "{g:?}");
     assert!(g[0].duration < naive[0].duration);
     // a larger keep wins over a smaller guard
-    let k = find_pauses(&w, s(1.0), s(0.2), s(0.05), R);
+    let k = find_pauses(&w, &[], s(1.0), s(0.2), s(0.05), R);
     assert!(k[0].start >= w[0].end + s(0.2) && k[0].duration < g[0].duration, "{k:?}");
     // a pause only as long as the two guards leaves nothing to cut
-    assert!(find_pauses(&w, s(1.0), Tick::ZERO, s(1.0), R).is_empty());
+    assert!(find_pauses(&w, &[], s(1.0), Tick::ZERO, s(1.0), R).is_empty());
 }
 
 #[test]
 fn a_filler_cut_never_clips_the_neighbouring_words() {
     // "um" touches both neighbours, as Whisper often times it
     let w = [word("so", 0.0, 0.5), word("um", 0.5, 0.8), word("then", 0.8, 1.2)];
-    let g = filler_ranges(&w, &[1..2], s(0.1), R);
+    let g = filler_ranges(&w, &[1..2], &[], s(0.1), R);
     assert_eq!(g.len(), 1);
     assert!(g[0].start >= w[0].end + s(0.1) && g[0].end() <= w[2].start - s(0.1), "{g:?}");
     // a filler shorter than the two guards is kept whole
-    assert!(filler_ranges(&w, &[1..2], s(0.2), R).is_empty());
+    assert!(filler_ranges(&w, &[1..2], &[], s(0.2), R).is_empty());
     // with air around it the guard changes nothing
     let air = [word("so", 0.0, 0.4), word("um", 1.0, 1.4), word("then", 2.0, 2.4)];
-    assert_eq!(filler_ranges(&air, &[1..2], s(0.04), R), filler_ranges(&air, &[1..2], Tick::ZERO, R));
+    assert_eq!(filler_ranges(&air, &[1..2], &[], s(0.04), R), filler_ranges(&air, &[1..2], &[], Tick::ZERO, R));
 }
 
 #[test]
@@ -492,35 +492,42 @@ fn overlapping_unsorted_or_out_of_range_words_do_not_panic() {
     for ms in [0, 40, 500, u32::MAX] {
         let g = onset_guard(ms);
         for keep in [Tick::ZERO, s(0.1), Tick(i64::MAX), Tick(i64::MIN)] {
-            for r in find_pauses(&w, Tick::ZERO, keep, g, R) {
+            for r in find_pauses(&w, &[], Tick::ZERO, keep, g, R) {
                 assert!(r.duration > Tick::ZERO);
             }
         }
         for hits in [vec![0..0], vec![2..3], vec![0..5], vec![3..9], vec![9..10], vec![std::ops::Range { start: 4, end: 2 }]] {
-            for r in filler_ranges(&w, &hits, g, R) {
+            for r in filler_ranges(&w, &hits, &[], g, R) {
                 assert!(r.duration > Tick::ZERO);
             }
         }
     }
-    assert!(filler_ranges(&[], &[0..1], s(0.04), R).is_empty());
-    assert!(find_pauses(&[], Tick::ZERO, Tick::ZERO, s(0.04), R).is_empty());
+    assert!(filler_ranges(&[], &[0..1], &[], s(0.04), R).is_empty());
+    assert!(find_pauses(&[], &[], Tick::ZERO, Tick::ZERO, s(0.04), R).is_empty());
     // a negative guard is treated as none
-    assert_eq!(find_pauses(&[word("a", 0.0, 1.0), word("b", 3.0, 4.0)], s(1.0), Tick::ZERO, Tick(-5), R).len(), 1);
+    assert_eq!(find_pauses(&[word("a", 0.0, 1.0), word("b", 3.0, 4.0)], &[], s(1.0), Tick::ZERO, Tick(-5), R).len(), 1);
 }
 
-/// Safety fix (differs from a pairwise check): touching fillers are one cut, so no sliver of either
-/// survives between them.
+/// Safety fix (differs from a pairwise check): touching fillers cut through, so no sliver of either
+/// survives between them; fillers apart in time, in one clip or two, never take what is between.
 #[test]
-fn back_to_back_fillers_are_one_cut() {
+fn only_fillers_that_touch_are_cut_through() {
+    let fillers = ["um".to_string(), "uh".to_string()];
     let w = [word("so", 0.5, 1.0), word("um", 1.0, 1.3), word("uh", 1.3, 1.6), word("then", 1.6, 2.0)];
-    let hits = find_fillers(&w, &["um".to_string(), "uh".to_string()]);
+    let hits = find_fillers(&w, &fillers);
     assert_eq!(hits, [1..2, 2..3]);
     for g in [Tick::ZERO, s(0.04)] {
-        let r = filler_ranges(&w, &hits, g, R);
+        let r = merge_ranges(filler_ranges(&w, &hits, &[], g, R));
         assert_eq!(r.len(), 1, "{r:?}");
         assert!(r[0].start >= w[0].end + g && r[0].end() <= w[3].start - g, "{r:?}");
-        // the one cut spans most of both fillers
-        assert!(r[0].start < w[2].start && r[0].end() > w[1].end, "{r:?}");
+        assert!(r[0].start < w[1].end && r[0].end() > w[2].start, "{r:?}");
+    }
+    let apart = [word("um", 1.0, 2.0), word("uh", 30.0, 31.0)];
+    let mut clips = apart.clone();
+    clips[1].clip = ClipId(2);
+    for w in [apart, clips] {
+        let r = merge_ranges(filler_ranges(&w, &find_fillers(&w, &fillers), &[], Tick::ZERO, R));
+        assert_eq!(r, [w[0].range(), w[1].range()]);
     }
 }
 
@@ -532,15 +539,15 @@ fn words_overlapping_a_cut_from_another_track_are_protected() {
         // sorted by start: A [0,5] spans B [1,2] and C [4,6]
         let w = [word("a", 0.0, 5.0), word("b", 1.0, 2.0), word("c", 4.0, 6.0), word("d", 9.0, 10.0)];
         // the gap B..C lies inside A, so only the real silence 6..9 may be cut
-        let p = find_pauses(&w, s(0.5), Tick::ZERO, g, R);
+        let p = find_pauses(&w, &[], s(0.5), Tick::ZERO, g, R);
         assert_eq!(p.len(), 1, "{p:?}");
         assert!(p[0].start >= s(6.0) + g && p[0].end() <= s(9.0) - g, "{p:?}");
         // a filler inside A never cuts into it
         let f = [word("a", 0.0, 5.0), word("um", 1.0, 2.0), word("c", 4.0, 6.0)];
-        assert!(filler_ranges(&f, &[1..2], g, R).is_empty());
+        assert!(filler_ranges(&f, &[1..2], &[], g, R).is_empty());
         // a filler sticking out past the long word keeps clear of it
         let f = [word("a", 0.0, 1.5), word("um", 1.0, 2.0), word("c", 3.0, 4.0)];
-        let r = filler_ranges(&f, &[1..2], g, R);
+        let r = filler_ranges(&f, &[1..2], &[], g, R);
         assert!(r[0].start >= s(1.5) + g && r[0].end() <= s(2.0), "{r:?}");
     }
 }
@@ -553,14 +560,14 @@ fn an_upward_snap_never_lands_before_the_boundary_at_fractional_rates() {
         let (a, b) = (s(1.0) + Tick(7), s(5.0) + Tick(11));
         let w = [SeqWord { end: a, ..word("a", 0.0, 0.0) }, SeqWord { start: b, end: b + s(1.0), ..word("b", 0.0, 0.0) }];
         for keep in [Tick::ZERO, Tick(12_345), s(0.1)] {
-            let r = find_pauses(&w, Tick::ZERO, keep, Tick::ZERO, rate);
+            let r = find_pauses(&w, &[], Tick::ZERO, keep, Tick::ZERO, rate);
             assert_eq!(r.len(), 1);
             assert!(r[0].start >= a + keep, "{:?} vs {:?}", r[0].start, a + keep);
             assert_eq!(rate.snap(r[0].start), r[0].start, "on a frame boundary");
             assert!(r[0].end() <= b - keep);
             // the filler lower bound too
             let f = [SeqWord { end: a, ..word("a", 0.0, 0.0) }, SeqWord { start: a, end: b, ..word("um", 0.0, 0.0) }];
-            for fr in filler_ranges(&f, &[1..2], keep, rate) {
+            for fr in filler_ranges(&f, &[1..2], &[], keep, rate) {
                 assert!(fr.start >= a + keep && rate.snap(fr.start) == fr.start);
             }
         }
@@ -588,4 +595,46 @@ fn phrase_fillers_must_be_contiguous() {
     assert!(find_fillers(&spk, &you_know).is_empty());
     // a single word is unaffected by any of this
     assert_eq!(find_fillers(&cross, &["know".to_string()]), [1..2]);
+}
+
+/// Many fillers under one long word on another track, and speech inside a pause: the cuts agree
+/// with checking every word against every filler.
+#[test]
+fn cuts_keep_clear_of_speech_the_transcript_hides() {
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n: u64| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng % n) as f64 / 100.0
+    };
+    let mut cut = 0;
+    for _ in 0..300 {
+        let mut at = 0.0;
+        let mut words = Vec::new();
+        for i in 0..12 {
+            let start = at + next(60);
+            at = start + next(50);
+            words.push(word(if i % 3 == 1 { "um" } else { "so" }, start, at));
+        }
+        let others: Vec<TimeRange> = (0..4)
+            .map(|_| {
+                let start = next(600);
+                TimeRange::from_bounds(s(start), s(start + next(120)))
+            })
+            .collect();
+        let hits = find_fillers(&words, &["um".to_string()]);
+        for g in [Tick::ZERO, s(0.04)] {
+            let fillers = filler_ranges(&words, &hits, &others, g, R);
+            let pauses = find_pauses(&words, &others, s(0.2), Tick::ZERO, g, R);
+            cut += fillers.len();
+            let kept = words.iter().filter(|w| w.text == "so").map(SeqWord::range).chain(others.iter().copied());
+            for r in kept.filter(|r| r.duration > Tick::ZERO) {
+                for c in fillers.iter().chain(&pauses) {
+                    assert!(c.end() + g <= r.start || c.start >= r.end() + g, "{c:?} cuts {r:?}");
+                }
+            }
+        }
+    }
+    assert!(cut > 0, "some fillers are still cut");
 }

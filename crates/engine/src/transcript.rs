@@ -78,6 +78,14 @@ pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
     }
 }
 
+/// The sequence transcript and the speech it hides under a higher track ([`tx::sequence_speech`]).
+fn sequence_speech(s: &Session) -> (Vec<SeqWord>, Vec<SeqWord>) {
+    match s.active_sequence() {
+        Some(q) => tx::sequence_speech(q, &s.project.transcripts, |item| media_item(s, item)),
+        None => Default::default(),
+    }
+}
+
 fn has_transcript(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     if sequence_words(s).is_empty() { Err("the sequence has no transcript (Transcribe first)".into()) } else { Ok(()) }
@@ -1535,8 +1543,9 @@ fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
     let min = Tick::from_seconds_f64(seconds_p(p, "minSeconds", CMD)?.unwrap_or(preset_min));
     let keep = Tick::from_seconds_f64(seconds_p(p, "keepSeconds", CMD)?.unwrap_or(preset_keep));
     let guard = onset_guard_p(p, CMD, s.prefs.media_analysis.onset_guard_ms)?;
-    let words = sequence_words(s);
-    let ranges = tx::find_pauses(&words, min, keep, guard, s.sequence_rate());
+    let (words, hidden) = sequence_speech(s);
+    let others: Vec<TimeRange> = hidden.iter().map(SeqWord::range).collect();
+    let ranges = tx::find_pauses(&words, &others, min, keep, guard, s.sequence_rate());
     remove_ranges(s, "Remove Pauses", ranges)
 }
 
@@ -1552,9 +1561,15 @@ fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
         None => s.prefs.media_analysis.fillers(),
     };
     let guard = onset_guard_p(p, CMD, s.prefs.media_analysis.onset_guard_ms)?;
-    let words = sequence_words(s);
+    let (words, hidden) = sequence_speech(s);
     let hits = tx::find_fillers(&words, &fillers);
-    let ranges = tx::filler_ranges(&words, &hits, guard, s.sequence_rate());
+    // A filler another microphone picks up too is not speech to keep.
+    let mut others: Vec<Option<TimeRange>> = hidden.iter().map(|w| Some(w.range())).collect();
+    for h in tx::find_fillers(&hidden, &fillers) {
+        others[h].fill(None);
+    }
+    let others: Vec<TimeRange> = others.into_iter().flatten().collect();
+    let ranges = tx::filler_ranges(&words, &hits, &others, guard, s.sequence_rate());
     remove_ranges(s, "Remove Filler Words", ranges)
 }
 

@@ -18,7 +18,7 @@
 //! ([`find_pauses`], [`find_fillers`]) produce many ranges that [`ripple_delete_ranges`] removes in
 //! one pass, right to left. Captions come from [`caption_blocks`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use filmcraft_project::{Caption, ClipId, ItemId, Sequence, TrackId, Transcript};
@@ -66,6 +66,23 @@ fn ticks(t: f64) -> Tick {
 /// transcript of a track item's item (`Project::resolve_media`: a subclip's media item); an item it
 /// can't resolve keeps its own id.
 pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>) -> Vec<SeqWord> {
+    collect_words(seq, transcripts, media_of, |_| {})
+}
+
+/// The sequence transcript, and the words it leaves out because a higher track's transcript is shown
+/// there: a second microphone's, say. A cut takes every track, so it has to keep clear of those too.
+/// A word also shown (the same recording on two tracks) is not repeated. The words left out are in
+/// track order, each track's in time order.
+pub fn sequence_speech(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>) -> (Vec<SeqWord>, Vec<SeqWord>) {
+    let mut hidden = Vec::new();
+    let shown = collect_words(seq, transcripts, media_of, |w| hidden.push(w));
+    let seen: HashSet<_> = shown.iter().map(|w| (w.item, w.index, w.start, w.end)).collect();
+    hidden.retain(|w| !seen.contains(&(w.item, w.index, w.start, w.end)));
+    (shown, hidden)
+}
+
+/// [`sequence_words`], handing each word a higher track hides to `hidden`.
+fn collect_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>, mut hidden: impl FnMut(SeqWord)) -> Vec<SeqWord> {
     let mut out: Vec<SeqWord> = Vec::new();
     // timeline ranges already served by a higher track's transcribed clips
     let mut claimed = Coverage::default();
@@ -85,10 +102,10 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl 
                 let w = &tr.words[wi];
                 let (a, b) = (to_tl(w.start), to_tl(w.end.max(w.start)));
                 let mid = Tick(a.0 + (b.0 - a.0) / 2);
-                if mid < it.start || mid >= it.end() || claimed.contains(mid) {
+                if mid < it.start || mid >= it.end() {
                     continue;
                 }
-                out.push(SeqWord {
+                let word = SeqWord {
                     text: w.text.clone(),
                     start: a.max(it.start),
                     end: b.min(it.end()).max(a.max(it.start)),
@@ -98,7 +115,12 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl 
                     track: ti,
                     speaker: tr.speaker_name(w),
                     confidence: w.confidence,
-                });
+                };
+                if claimed.contains(mid) {
+                    hidden(word);
+                } else {
+                    out.push(word);
+                }
             }
         }
         claimed.add(mine);
@@ -308,18 +330,22 @@ fn snap_up(rate: FrameRate, t: Tick) -> Tick {
 /// `max(keep, guard)` of silence next to both words and is snapped inward to frames (pauses shorter
 /// than one frame after that are skipped). The `guard` (onset guard) is the least distance a cut may
 /// come to either neighbouring word, so word timings that start a little late never lose the
-/// attack of the word after the cut, nor the tail of the word before it. A pause is measured from
-/// the latest end of every word before it, so a word still being said on another track (one that
-/// overlaps the words after it) is never cut into.
-pub fn find_pauses(words: &[SeqWord], min: Tick, keep: Tick, guard: Tick, rate: FrameRate) -> Vec<TimeRange> {
+/// attack of the word after the cut, nor the tail of the word before it. A pause is silent in both
+/// `words` and `others` (speech the transcript does not show, see [`sequence_speech`]): speech
+/// overlapping it on any track shortens or splits it.
+pub fn find_pauses(words: &[SeqWord], others: &[TimeRange], min: Tick, keep: Tick, guard: Tick, rate: FrameRate) -> Vec<TimeRange> {
     let keep = keep.max(guard).max(Tick::ZERO);
     let mut out = Vec::new();
+    // `others` only shortens pauses between the words shown; it adds none before or after them.
+    let (Some(first), Some(last)) = (words.first(), words.last()) else { return out };
+    let mut speech: Vec<TimeRange> = words.iter().map(SeqWord::range).chain(others.iter().copied()).collect();
+    speech.sort_by_key(|r| r.start);
     let mut said: Option<Tick> = None;
-    for w in words {
-        let before = said.replace(said.map_or(w.end, |m| m.max(w.end)));
+    for r in speech {
+        let before = said.replace(said.map_or(r.end(), |m| m.max(r.end())));
         let Some(a) = before else { continue };
-        let b = w.start;
-        if b - a < min || b <= a {
+        let b = r.start;
+        if b - a < min || b <= a || a < first.start || b > last.start {
             continue;
         }
         let s = snap_up(rate, a + keep);
@@ -367,34 +393,45 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
     out
 }
 
-/// Timeline ranges removing the filler words `hits`: each word range (hits that touch count as one)
-/// snapped to the nearest frames, then pulled inward so no cut comes closer than `guard` to any
-/// other word it reaches (never into the neighbouring words' frames; a filler touching its
-/// neighbour keeps a `guard` sliver rather than clipping the neighbour; words overlapping it from
-/// other tracks are protected the same way).
-pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], guard: Tick, rate: FrameRate) -> Vec<TimeRange> {
+/// Timeline ranges removing the filler words `hits`: each word range snapped to the nearest frames,
+/// then pulled inward so no cut comes closer than `guard` to any other speech it reaches (a filler
+/// touching its neighbour keeps a `guard` sliver rather than clipping the neighbour). Other speech is
+/// every word that is not in a hit, and `others` (speech the transcript does not show, see
+/// [`sequence_speech`]). Fillers do not hold each other back, so fillers that touch leave no sliver
+/// between them, and fillers apart in time stay separate cuts.
+pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], others: &[TimeRange], guard: Tick, rate: FrameRate) -> Vec<TimeRange> {
     let guard = guard.max(Tick::ZERO);
-    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut filler = vec![false; words.len()];
     for h in hits {
-        match merged.last_mut() {
-            Some(l) if l.end == h.start && h.end > h.start => l.end = h.end,
-            _ => merged.push(h.clone()),
+        if let Some(f) = filler.get_mut(h.clone()) {
+            f.fill(true);
         }
     }
+    let mut speech: Vec<TimeRange> = words.iter().zip(filler).filter(|(_, f)| !f).map(|(w, _)| w.range()).chain(others.iter().copied()).collect();
+    speech.sort_by_key(|r| r.start);
+    // The latest end of the speech up to and including each entry, so a hit finds what reaches into
+    // it from before without going through every word.
+    let said: Vec<Tick> = speech
+        .iter()
+        .scan(Tick(i64::MIN), |end, r| {
+            *end = (*end).max(r.end());
+            Some(*end)
+        })
+        .collect();
     let mut out = Vec::new();
-    for h in &merged {
+    for h in hits {
         let (Some(first), Some(last)) = (words.get(h.start), h.end.checked_sub(1).and_then(|b| words.get(b))) else { continue };
         let mut s = rate.snap_nearest(first.start);
         let mut e = rate.snap_nearest(last.end);
-        for (i, w) in words.iter().enumerate() {
-            if h.contains(&i) || w.end + guard <= s || w.start - guard >= e {
-                continue;
-            }
-            if w.start < first.start {
-                s = s.max(snap_up(rate, w.end + guard));
-            } else {
-                e = e.min(rate.snap(w.start - guard));
-            }
+        let after = speech.partition_point(|r| r.start < first.start);
+        if let Some(end) = after.checked_sub(1).and_then(|i| said.get(i))
+            && *end + guard > s
+        {
+            s = snap_up(rate, *end + guard);
+        }
+        // Sorted by start, so the first one still going after the cut starts is the nearest.
+        if let Some(next) = speech[after..].iter().take_while(|r| r.start - guard < e).find(|r| r.end() + guard > s) {
+            e = rate.snap(next.start - guard);
         }
         if e > s {
             out.push(TimeRange::from_bounds(s, e));

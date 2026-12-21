@@ -1113,3 +1113,72 @@ fn filler_list_and_onset_guard_come_from_preferences() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!(explicit > from_pref, "the 500 ms preference keeps more air: {explicit} vs {from_pref}");
 }
+
+/// The demo project with a different recording on A1 and A2 at the same time, as two microphones
+/// give, each transcribed as `(text, start, end)` in seconds from where both are heard.
+fn two_mics(a1: &[(&str, f64, f64)], a2: &[(&str, f64, f64)]) -> Session {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (one, two) = (&q.audio_tracks[0].items[0], &q.audio_tracks[1].items[0]);
+    let from = one.start.max(two.start);
+    let until = one.end().min(two.end());
+    assert_ne!(one.item, two.item, "two recordings");
+    let clips = [(one.item, from - one.start + one.source_in, a1), (two.item, from - two.start + two.source_in, a2)];
+    for (item, at, words) in clips {
+        let tick = |x: f64| at + Tick::from_seconds_f64(x);
+        assert!(words.iter().all(|w| from + Tick::from_seconds_f64(w.2) < until), "both clips are heard throughout");
+        let words: Vec<_> = words.iter().map(|w| json!({"text": w.0, "start": tick(w.1).0, "end": tick(w.2).0})).collect();
+        s.execute("transcript.set", json!({"item": item.0, "transcript": {"language": "en", "words": words}})).unwrap();
+    }
+    s
+}
+
+/// What A2 alone says and for how long: a cut into one of its words shortens it.
+fn said_on_a2(s: &Session) -> Vec<(String, Tick)> {
+    let mut q = s.active_sequence().unwrap().clone();
+    q.audio_tracks[0].items.clear();
+    let words = filmcraft_edit::transcript::sequence_words(&q, &s.project.transcripts, Some);
+    words.into_iter().map(|w| (w.text, w.end - w.start)).collect()
+}
+
+/// The sequence transcript shows one track's words at a time, but a cut takes every track: speech
+/// it does not show is never cut into.
+#[test]
+fn removing_pauses_keeps_what_the_other_microphone_says() {
+    let mut s = two_mics(&[("one", 0.0, 0.3), ("two", 4.0, 4.3)], &[("meanwhile", 1.7, 2.3)]);
+    assert_eq!(words(&mut s), ["one", "two"], "the premise: the transcript shows only A1");
+    let before = said_on_a2(&s);
+    assert_eq!(before.len(), 1);
+    let r = s.execute("transcript.removePauses", json!({})).unwrap();
+    assert_eq!(said_on_a2(&s), before);
+    assert_eq!(r["removed"], 2, "the silence on each side of it still goes: {r}");
+}
+
+#[test]
+fn removing_fillers_keeps_what_the_other_microphone_says() {
+    let a1 = [("so", 0.0, 0.3), ("um", 1.0, 1.6), ("then", 2.5, 2.8)];
+    for (a2, removed) in [
+        // over the end of the filler: only the part before it goes
+        (("yes", 1.4, 2.0), 1),
+        // over all of it: nothing can go
+        (("exactly", 0.8, 2.0), 0),
+    ] {
+        let mut s = two_mics(&a1, &[a2]);
+        let before = said_on_a2(&s);
+        let r = s.execute("transcript.removeFillers", json!({})).unwrap();
+        assert_eq!(said_on_a2(&s), before, "{a2:?}");
+        assert_eq!(r["removed"], removed, "{a2:?}: {r}");
+    }
+    // the other microphone picking up the same filler is no reason to keep it
+    let mut s = two_mics(&a1, &[("um", 1.02, 1.62)]);
+    assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1);
+    assert!(!words(&mut s).contains(&"um".to_string()));
+}
+
+#[test]
+fn fillers_far_apart_are_separate_cuts() {
+    let mut s = two_mics(&[("um", 0.5, 0.8), ("uh", 4.0, 4.3)], &[]);
+    let r = s.execute("transcript.removeFillers", json!({})).unwrap();
+    assert!(removed_ticks(&r) < Tick::from_seconds_f64(1.0).0, "only the two fillers go, not the time between them: {r}");
+}

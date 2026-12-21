@@ -94,10 +94,12 @@ an error.
 
 Whatever the parameters, the cuts also:
 
-- never cut into a word still being said on another track: a pause is measured from the latest end
-  of every word before it, and a filler cut keeps clear of every word it would reach, not only its
-  neighbours in the list;
-- treat fillers that touch (`um uh`) as one cut, so no sliver is left between them;
+- never cut into a transcribed word on another track, including one the sequence transcript leaves
+  out because a higher track's transcript is shown there (a second microphone): a pause has to be
+  silent on every track, and a filler cut keeps clear of every word it would reach. The same filler
+  heard on both microphones is no reason to keep it. Tracks without a transcript can't be checked;
+- cut through fillers that touch (`um uh`), so no sliver is left between them; fillers apart in time
+  are separate cuts;
 - match a phrase filler such as "you know" only when its words are in one clip, from one speaker,
   and at most 0.5 s apart;
 - land on frame boundaries at fractional rates such as 29.97 without rounding a tick into the word
