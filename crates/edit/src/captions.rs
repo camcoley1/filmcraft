@@ -715,7 +715,7 @@ mod tests {
             words: Vec::new(),
         };
         // through the middle of the caption: both pieces keep their sequence times, clamped
-        overwrite_captions(&mut seq, tid, &[copy.clone()], &mut ctx(&mut n)).unwrap();
+        overwrite_captions(&mut seq, tid, std::slice::from_ref(&copy), &mut ctx(&mut n)).unwrap();
         let tr = seq.caption_track(tid).unwrap();
         let (l, r) = (&tr.captions[0], &tr.captions[2]);
         assert_eq!((l.start.0, l.end().0, r.start.0, r.end().0), (0, 40, 60, 100));
