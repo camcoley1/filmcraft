@@ -93,6 +93,10 @@ fn transcript_toolbar_removes_pauses() {
         {"text": "there.", "start": tk(3.0), "end": tk(3.4)}
     ]);
     d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item.item.0, "transcript": {"language": "en", "words": words}}}));
+    // The demo's music on A2 is transcribed with no words, so it is known to hold no speech: without
+    // a transcript, Remove Pauses keeps its time.
+    let music = probe.active_sequence().unwrap().audio_tracks[1].items[0].item;
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": music.0, "transcript": {"language": "en", "words": []}}}));
     d.frames(3);
     let gap = |d: &mut Driver| {
         let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
