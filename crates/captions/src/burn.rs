@@ -1597,6 +1597,72 @@ mod tests {
         }
     }
 
+    /// FNV-1a over an overlay's position, size and 8 bit pixels.
+    fn overlay_hash(o: &Option<Overlay>) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |b: u8| {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        let Some(o) = o else { return 0 };
+        for v in [o.x as i64, o.y as i64, o.w as i64, o.h as i64] {
+            v.to_le_bytes().into_iter().for_each(&mut eat);
+        }
+        for &p in &o.px {
+            eat((p.clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
+        h
+    }
+
+    /// The burned pixels of a spread of styles, words and frame sizes, hashed. This pins the
+    /// output of `draw` so that restructuring it cannot change a pixel. The hashes were taken
+    /// before `draw` was split into helpers.
+    #[test]
+    fn burned_caption_pixels_are_unchanged() {
+        let outlined = CaptionStyle { outline: 3.0, background: true, ..Default::default() };
+        let corner = CaptionStyle { anchor: CaptionAnchor::Top, align: CaptionAlign::Left, margin: 0.1, size: 40.0, ..Default::default() };
+        let right = CaptionStyle { align: CaptionAlign::Right, anchor: CaptionAnchor::Middle, line_spacing: 1.6, ..Default::default() };
+        let lit = CaptionStyle { highlight: Some(YELLOW), ..Default::default() };
+        let long = cap(&"many words in a long caption ".repeat(8));
+        let karaoke = style(CaptionAnimation::KaraokeHighlight { highlight_color: YELLOW });
+        let pop = style(CaptionAnimation::WordPop { scale: 1.5 });
+        let boxed = CaptionStyle { outline: 2.0, ..style(CaptionAnimation::Boxed { box_color: [255, 0, 0, 255], pad: 8.0 }) };
+        let at = |c: &Caption, st: &CaptionStyle, t: i64| overlay_hash(&render_caption_at_time(c, st, Tick(t), 1920, 1080));
+        let got = [
+            ("default", overlay_hash(&render_caption(&cap("Hello world"), &CaptionStyle::default(), 1920, 1080))),
+            ("outlined box", overlay_hash(&render_caption(&cap("Hello world"), &outlined, 1920, 1080))),
+            ("top left", overlay_hash(&render_caption(&cap("Top left\nsecond line"), &corner, 1280, 720))),
+            ("right middle", overlay_hash(&render_caption(&cap("Right\nmiddle"), &right, 1080, 1920))),
+            ("wrapped", overlay_hash(&render_caption(&long, &outlined, 640, 360))),
+            ("share highlight", overlay_hash(&render_caption_at(&cap("one two three"), &lit, 1920, 1080, Some(0.5)))),
+            ("timed highlight", at(&timed(), &lit, 55)),
+            ("karaoke early", at(&timed(), &karaoke, 5)),
+            ("karaoke late", at(&timed(), &karaoke, 55)),
+            ("pop early", at(&timed(), &pop, 5)),
+            ("pop late", at(&timed(), &pop, 55)),
+            ("boxed early", at(&timed(), &boxed, 5)),
+            ("boxed late", at(&timed(), &boxed, 55)),
+            ("tiny frame", overlay_hash(&render_caption(&cap("Short"), &CaptionStyle::default(), 1080, 4))),
+        ];
+        let want: [(&str, u64); 14] = [
+            ("default", 5520362568246255560),
+            ("outlined box", 11284106230791030919),
+            ("top left", 10406813962838808665),
+            ("right middle", 10617208068565443588),
+            ("wrapped", 796010845262244009),
+            ("share highlight", 13636485122709269672),
+            ("timed highlight", 12088678721557389278),
+            ("karaoke early", 7493654544470951715),
+            ("karaoke late", 13523338860026161423),
+            ("pop early", 14302781557373103350),
+            ("pop late", 2867511658224776650),
+            ("boxed early", 10706598969857320295),
+            ("boxed late", 9458445564372423231),
+            ("tiny frame", 1750945977847749743),
+        ];
+        assert_eq!(got.to_vec(), want.to_vec());
+    }
+
     #[test]
     fn hidden_track_draws_nothing() {
         let mut t = CaptionTrack::new(TrackId(1), "S".into(), CaptionFormat::Subtitle);
