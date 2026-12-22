@@ -667,3 +667,38 @@ fn clips_on_locked_tracks_are_refused_before_starting() {
     assert!(f.helper.started().is_empty(), "the helper was never asked");
     assert_eq!(snapshot(&f.s), before);
 }
+
+/// Enhance's result is short, beats' is the grid.
+fn short_or_grid(req: &JobRequest) -> Vec<(String, Vec<u8>)> {
+    if req.kind == "beats" { grid(req) } else { super::super::enhance::tests::short(req) }
+}
+
+/// Two results ready at one poll: enhance's apply runs `file.import`, then fails (its result is
+/// short) and is rolled back. That import is nested in enhance's apply, so the beat grid is not
+/// applied inside enhance's undo step and rolled back with it while its job says "Applied"
+/// (R1 review): the markers are in the project, in an undo step of their own.
+#[test]
+fn a_failed_enhance_does_not_take_a_beat_grid_ready_at_the_same_time_with_it() {
+    let (mut f, clip, item) = with_audio(
+        "bt-nested",
+        Script { features: vec!["enhance".into(), "beats".into()], result: ResultMode::Custom(short_or_grid), ..Default::default() },
+        48_000,
+    );
+    // started without a command around them, so nothing is applied before both are ready
+    let enhance = super::super::enhance::run(&mut f.s, &json!({})).unwrap()["job"].as_u64().unwrap();
+    let grid = super::run_grid(&mut f.s, &json!({"clip": clip.0})).unwrap()["job"].as_u64().unwrap();
+    let t0 = std::time::Instant::now();
+    while !f.s.ai.jobs.iter().all(|j| j.outcome.lock().unwrap().is_some()) {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "the results never came");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    super::super::poll(&mut f.s);
+    super::super::tests::finish(&mut f.s, grid);
+    let e = super::super::tests::job_error(&f.s, enhance).unwrap_or_default();
+    assert!(e.contains("not as long"), "{e}");
+    let q = f.s.active_sequence().unwrap();
+    assert_eq!(q.find_item(clip).unwrap().1.item, item, "the enhance changed nothing");
+    assert_eq!(super::super::tests::job_error(&f.s, grid), None, "the grid applied");
+    assert!(!q.markers.is_empty(), "and its markers are in the project");
+    assert_eq!(f.s.history.undo.last().map(|e| e.0.as_str()), Some("Beat Grid"));
+}

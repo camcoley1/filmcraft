@@ -84,7 +84,7 @@ fn resample(b: &[u8], out: u32) -> Vec<u8> {
     w
 }
 
-fn short(_: &JobRequest) -> Vec<(String, Vec<u8>)> {
+pub(in crate::ai) fn short(_: &JobRequest) -> Vec<(String, Vec<u8>)> {
     let mut b = Vec::new();
     b.extend_from_slice(b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x03\x00\x01\x00\x80\xbb\x00\x00\x00\xee\x02\x00\x04\x00\x20\x00data\x00\x00\x00\x00");
     vec![("enhanced-0.wav".into(), b)]
