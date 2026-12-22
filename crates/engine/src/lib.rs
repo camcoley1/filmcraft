@@ -46,6 +46,7 @@ mod media_queue;
 pub mod media_watch;
 pub mod mixer;
 pub mod multicam;
+pub mod multicam_auto;
 pub mod narration;
 mod palette;
 pub mod panels;
@@ -2045,6 +2046,8 @@ mod media_test_util;
 mod media_watch_tests;
 #[cfg(test)]
 mod mixer_tests;
+#[cfg(test)]
+mod multicam_auto_tests;
 #[cfg(test)]
 mod multicam_tests;
 #[cfg(test)]
