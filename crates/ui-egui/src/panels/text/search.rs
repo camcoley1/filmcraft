@@ -280,8 +280,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             for line in status(answer.as_deref(), busy) {
                 Text::new(line).show(ui);
             }
+            // a query the spoken-word search refused lists no results at all, pictures included
             #[cfg(feature = "sidecar")]
-            for line in &pictures.0 {
+            for line in pictures.0.iter().filter(|_| !matches!(answer.as_deref(), Some(Err(_)))) {
                 Text::new(line.clone()).show(ui);
             }
         });

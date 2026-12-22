@@ -213,6 +213,19 @@ fn a_project_without_an_index_says_why_pictures_were_not_searched() {
 }
 
 #[test]
+fn a_query_the_spoken_word_search_refuses_lists_no_pictures_either() {
+    let mut f = fixture("refused", &["searchIndex", "search"]);
+    f.s.execute("ai.indexProject", json!({"wait": true})).unwrap();
+    let mut d = Driver::search_tab(f.s);
+    // one word over the spoken-word search's limit, and short enough for the picture search
+    d.query(&vec!["ocean"; filmcraft_engine::transcript_search::MAX_QUERY_WORDS + 1].join(" "));
+    d.wait_until("the refusal", |d| d.announced("Use at most"));
+    d.frames(10);
+    assert!(d.ids("text.search.visual.").is_empty(), "no picture rows under a refused query");
+    assert!(!d.announced("icture"), "no picture count under a refused query");
+}
+
+#[test]
 fn without_a_helper_that_searches_pictures_the_tab_is_the_spoken_word_search_alone() {
     // a helper without `search`, then no helper at all: no picture line, row or request
     let f = fixture("no-search", &["searchIndex"]);
