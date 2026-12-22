@@ -137,7 +137,7 @@ fn connect_is_the_only_ai_menu_entry() {
     let ai: Vec<_> = crate::command_specs().iter().filter(|c| c.id.starts_with("ai.")).collect();
     let mut ids: Vec<&str> = ai.iter().map(|c| c.id).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["ai.connect", "ai.echo", "ai.indexProject", "ai.search", "ai.searchResults", "ai.status"]);
+    assert_eq!(ids, ["ai.connect", "ai.echo", "ai.indexProject", "ai.openSearchResult", "ai.search", "ai.searchResults", "ai.status"]);
     let in_menus: Vec<_> = ai.iter().filter(|c| !c.menu.is_empty()).map(|c| (c.id, c.menu)).collect();
     assert_eq!(in_menus, [("ai.connect", &["Clip", "AI"][..])]);
 }

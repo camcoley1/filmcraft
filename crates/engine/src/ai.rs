@@ -5,7 +5,7 @@
 //! | `ai.status` | (none) | probes the helper; `{connected, probing, port, version, protocol, features, reason}` |
 //! | `ai.connect {port=9877}` | Clip ▸ AI | connects to the helper on another port |
 //! | `ai.echo` | (none) | the protocol test kind |
-//! | `ai.indexProject` `ai.search` `ai.searchResults` | (none) | M6e visual search, project-wide, nothing applied to the project: [`search`] |
+//! | `ai.indexProject` `ai.search` `ai.searchResults` `ai.openSearchResult` | (none) | M6e visual search, project-wide, nothing applied to the project: [`search`] |
 //!
 //! This is the connection only: no AI feature is ported yet. A job kind the engine cannot apply is
 //! refused before the helper is asked ([`apply`] knows `echo` only).

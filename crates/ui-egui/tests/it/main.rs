@@ -115,5 +115,7 @@ mod ui_control_input;
 mod ui_keyboard_focus;
 mod unlink_ui;
 mod view_ui;
+#[cfg(feature = "sidecar")]
+mod visual_search_ui;
 mod voiceover_ui;
 mod workspaces_ui;

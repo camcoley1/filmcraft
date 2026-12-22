@@ -1,4 +1,4 @@
-//! `ai.indexProject`, `ai.search` and `ai.searchResults` against the scripted fake helper: the
+//! `ai.indexProject`, `ai.search`, `ai.searchResults` and `ai.openSearchResult` against the scripted fake helper: the
 //! index on disk, incremental indexing, stale entries, visual hits, cancel, a replaced project,
 //! damaged indexes and helper results, and the disabled states. Ported from fork main's
 //! `ai_search_tests.rs` (visual search only: spoken words are `transcript.search`'s).
@@ -1051,4 +1051,40 @@ fn weak_pictures_are_left_out_and_the_rest_come_best_first() {
     let scores: Vec<f64> = hits(&r).iter().map(|h| h["score"].as_f64().unwrap()).collect();
     assert_eq!(scores.len(), 2, "{r}");
     assert!((scores[0] - 0.4).abs() < 1e-6 && (scores[1] - 0.25).abs() < 1e-6, "{scores:?}");
+}
+
+#[test]
+fn a_visual_hit_opens_its_source_at_its_time_and_a_hit_that_no_longer_fits_is_refused() {
+    let mut f = fixture("open-hit", visual, 1);
+    f.s.execute("ai.indexProject", json!({"wait": true})).unwrap();
+    let r = f.s.execute("ai.search", json!({"query": "ocean", "wait": true})).unwrap();
+    let best = hits(&r)[0].clone();
+    let before = snapshot(&f.s);
+    let opened = f.s.execute("ai.openSearchResult", json!({"item": best["item"], "time": best["time"]})).unwrap();
+    assert_eq!(f.s.state.source_item, Some(f.b), "{opened}");
+    let rate = crate::clip_ops::source_view(&f.s, f.b).unwrap().rate;
+    assert_eq!(f.s.state.source_playhead, rate.snap(Tick(best["time"].as_i64().unwrap())), "at the hit's frame");
+    assert_eq!(snapshot(&f.s), before, "opening a hit changes nothing in the project or its history");
+    // the item's end is a time of the item; past it, before it, or a hostile value is refused
+    let end = duration_of(&f, f.a);
+    f.s.execute("ai.openSearchResult", json!({"item": f.a.0, "time": end.0})).unwrap();
+    assert_eq!(f.s.state.source_item, Some(f.a));
+    for p in [
+        json!({"item": f.a.0, "time": end.0 + 1}),
+        json!({"item": f.a.0, "time": -1}),
+        json!({"item": f.a.0, "time": 0.5}),
+        json!({"item": f.a.0, "time": "0"}),
+        json!({"item": f.a.0}),
+        json!({"item": -3, "time": 0}),
+        json!({"item": u64::MAX, "time": i64::MAX}),
+        json!({"time": 0}),
+    ] {
+        assert!(f.s.execute("ai.openSearchResult", p.clone()).is_err(), "{p}");
+        assert_eq!(f.s.state.source_item, Some(f.a), "a refused hit leaves the Source monitor alone: {p}");
+    }
+    // the item left the project after the answer arrived: the hit is refused, not opened
+    f.s.execute("project.delete", json!({"items": [f.b.0]})).unwrap();
+    let e = f.s.execute("ai.openSearchResult", json!({"item": best["item"], "time": best["time"]})).unwrap_err().to_string();
+    assert!(e.contains("gone"), "{e}");
+    assert_eq!(f.s.state.source_item, Some(f.a));
 }
