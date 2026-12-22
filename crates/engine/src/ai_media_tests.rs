@@ -396,14 +396,20 @@ fn a_failure_at_every_stage_leaves_the_project_and_the_disk_as_they_were() {
 /// wrong size, too many bytes or files) fail the job cleanly, with nothing published.
 #[test]
 fn hostile_results_publish_nothing() {
-    let mut cases: Vec<(&str, ResultMode, &str)> = vec![
+    // a symbolic link as a result file (Unix: making one needs no rights there)
+    #[cfg(unix)]
+    let link = Some(("link", ResultMode::Custom(linked_frames), "symbolic link"));
+    #[cfg(not(unix))]
+    let link = None;
+    let cases: Vec<(&str, ResultMode, &str)> = [
         ("escaping", ResultMode::Custom(escaping_frames), "outside"),
         ("wrongsize", ResultMode::Custom(small_frames), "not 64x36"),
         ("oversized", ResultMode::Oversize(64 << 20), "larger than"),
         ("missing", ResultMode::Missing, "missing"),
-    ];
-    #[cfg(unix)]
-    cases.push(("link", ResultMode::Custom(linked_frames), "symbolic link"));
+    ]
+    .into_iter()
+    .chain(link)
+    .collect();
     for (name, result, want) in cases {
         let mut f = fx(name, result);
         f.s.ai.limits.max_result_bytes = 16 << 20;
