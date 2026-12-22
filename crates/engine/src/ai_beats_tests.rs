@@ -636,3 +636,34 @@ fn an_oversized_beat_result_changes_nothing() {
         assert_eq!(snapshot(&f.s), before, "{cmd}");
     }
 }
+
+/// A clip on a locked track is refused before the helper is asked (its result could never be
+/// applied), by all three commands.
+#[test]
+fn clips_on_locked_tracks_are_refused_before_starting() {
+    let (mut f, clip, _) =
+        with_audio("bt-locked", Script { features: vec!["enhance".into(), "beats".into()], result: ResultMode::Custom(grid), ..Default::default() }, 48_000);
+    let seq = f.s.state.active_sequence.unwrap();
+    f.s.edit("Lock", |pr, _| {
+        let q = pr.sequence_mut(seq).unwrap();
+        for t in q.all_tracks_mut() {
+            for it in &mut t.items {
+                it.link = None;
+            }
+        }
+        q.audio_tracks[0].locked = true;
+        Ok(())
+    })
+    .unwrap();
+    f.s.state.selection = vec![clip];
+    super::super::ensure_project_id(&mut f.s);
+    let before = snapshot(&f.s);
+    for (cmd, p) in
+        [("ai.enhanceSpeech", json!({"wait": true})), ("ai.beatGrid", json!({"wait": true})), ("ai.musicFit", json!({"seconds": 8.0, "wait": true}))]
+    {
+        let e = f.s.execute(cmd, p).unwrap_err().to_string();
+        assert!(e.contains("track is locked"), "{cmd}: {e}");
+    }
+    assert!(f.helper.started().is_empty(), "the helper was never asked");
+    assert_eq!(snapshot(&f.s), before);
+}

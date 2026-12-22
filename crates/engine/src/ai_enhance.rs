@@ -69,6 +69,11 @@ pub(crate) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if groups.len() > MAX_INPUTS {
         return Err(EngineError::Other(format!("{} distinct ranges selected; at most {MAX_INPUTS} are enhanced at once", groups.len())));
     }
+    for (t, group) in &groups {
+        for c in group {
+            super::beats::refuse_locked(s, *c, &t.name)?;
+        }
+    }
     // one job for the whole selection (one input per distinct range), applied in one undo step
     let (mut inputs, mut parts, mut clips, mut rates) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut seconds = 0.0;

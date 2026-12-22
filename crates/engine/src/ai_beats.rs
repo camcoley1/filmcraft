@@ -93,7 +93,17 @@ fn beats_per_bar(p: &Value, cmd: &str) -> Result<u64> {
     if (1..=16).contains(&n) { Ok(n) } else { Err(crate::commands::bad(cmd, "`beatsPerBar` is 1 to 16")) }
 }
 
+/// Refused before the job starts: a result for a clip on a locked track is never applied.
+pub(crate) fn refuse_locked(s: &Session, clip: ClipId, name: &str) -> Result<()> {
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    if q.find_item(clip).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.locked) {
+        return Err(EngineError::Other(format!("{name}: the clip's track is locked; unlock it first")));
+    }
+    Ok(())
+}
+
 fn start(s: &mut Session, t: AudioTarget, label: &str, bpb: u64, context: Value, wait: bool) -> Result<Value> {
+    refuse_locked(s, t.clip, &t.name)?;
     // FilmCraft's own decode at full resolution, never a proxy's sound
     let src = s.media.full_res_source(&s.project, t.item, &*s.services).ok_or_else(|| EngineError::Other(format!("{}: the media cannot be read", t.name)))?;
     let wav = t.wav(true);
@@ -421,7 +431,7 @@ fn fit_step(s: &mut Session, seq: ItemId, track: TrackId, clip: ClipId, it: &Tra
         let cut = s.project.sequence(seq).and_then(|q| q.find_item(*c)).map(|(_, it)| it.start).ok_or_else(|| EngineError::Other("a piece is gone".into()))?;
         let r = s.execute("sequence.applyAudioTransition", json!({"clip": c.0, "edge": "in", "effect": "constant_gain", "frames": JOIN_FRAMES}))?;
         let id = r.get("transition").and_then(Value::as_u64).ok_or_else(|| EngineError::Other("no crossfade was made".into()))?;
-        s.execute("sequence.setTransition", json!({"transition": id, "start": cut.0 - frame.0 / 2}))?;
+        s.execute("sequence.setTransition", json!({"transition": id, "start": cut.0.saturating_sub(frame.0 / 2)}))?;
     }
     if duck {
         s.execute("essentialSound.generateDucking", json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))?;
