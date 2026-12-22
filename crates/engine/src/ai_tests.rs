@@ -130,16 +130,19 @@ fn no_helper_disables_the_echo_job_with_a_reason() {
     assert!(s.execute("ai.connect", json!({"port": 0})).is_err());
 }
 
-/// The connection only: Connect AI Helper is the one menu entry (Clip ▸ AI), and no feature
-/// command exists until its own port step lands.
+/// The AI commands are the connection and the features ported so far, each in the menu fork
+/// main had it in (Clip ▸ AI); no other feature command exists until its own port step lands.
 #[test]
-fn connect_is_the_only_ai_menu_entry() {
+fn the_ai_menu_entries_are_the_ported_ones() {
     let ai: Vec<_> = crate::command_specs().iter().filter(|c| c.id.starts_with("ai.")).collect();
     let mut ids: Vec<&str> = ai.iter().map(|c| c.id).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["ai.connect", "ai.echo", "ai.status"]);
+    assert_eq!(ids, ["ai.connect", "ai.echo", "ai.interpolate", "ai.status", "ai.upscale"]);
     let in_menus: Vec<_> = ai.iter().filter(|c| !c.menu.is_empty()).map(|c| (c.id, c.menu)).collect();
-    assert_eq!(in_menus, [("ai.connect", &["Clip", "AI"][..])]);
+    assert_eq!(in_menus, [("ai.connect", &["Clip", "AI"][..]), ("ai.upscale", &["Clip", "AI"][..]), ("ai.interpolate", &["Clip", "AI"][..])]);
+    // the helper's own limit stays in the label: the upscale is a classical scaler
+    let label = |id: &str| ai.iter().find(|c| c.id == id).map(|c| c.label).unwrap_or_default();
+    assert!(label("ai.upscale").contains("not AI-enhanced"), "{}", label("ai.upscale"));
 }
 
 #[test]

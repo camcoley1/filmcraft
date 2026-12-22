@@ -4,10 +4,12 @@
 //! |---|---|---|
 //! | `ai.status` | (none) | probes the helper; `{connected, probing, port, version, protocol, features, reason}` |
 //! | `ai.connect {port=9877}` | Clip ▸ AI | connects to the helper on another port |
+//! | `ai.upscale` | Clip ▸ AI | M6f: [`upscale`] (not AI-enhanced: a classical scaler) |
+//! | `ai.interpolate` | Clip ▸ AI | M6f: [`interpolate`] |
 //! | `ai.echo` | (none) | the protocol test kind |
 //!
-//! This is the connection only: no AI feature is ported yet. A job kind the engine cannot apply is
-//! refused before the helper is asked ([`apply`] knows `echo` only).
+//! A job kind the engine cannot apply is refused before the helper is asked ([`APPLIED_KINDS`],
+//! [`apply`]).
 //!
 //! Every `ai.*` job command is disabled with a reason while no compatible helper is connected
 //! ([`NOT_CONNECTED`], a protocol mismatch, a helper without the feature). `enabled()` only reads
@@ -66,10 +68,10 @@ pub(crate) const NOT_CONNECTED: &str = "AI helper not running (start craft-ai: c
 /// The job kinds whose results this build can apply. A helper may offer more; they are refused
 /// here before the helper is asked.
 #[cfg(not(test))]
-pub const APPLIED_KINDS: &[&str] = &["echo"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "upscale", "interpolate"];
 /// The test build also applies `testFrames`, the shared code's test kind (`ai_media_tests.rs`).
 #[cfg(test)]
-pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "upscale", "interpolate"];
 
 /// Job folders changed (or heartbeat-touched) within this are never pruned: a job of another
 /// window or another FilmCraft.
@@ -311,6 +313,28 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: connect,
             journal: false,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.upscale",
+            label: "High-Quality Upscale (not AI-enhanced)…",
+            menu: &["Clip", "AI"],
+            shortcut: None,
+            params: upscale::PARAMS,
+            enabled: upscale::enabled,
+            run: upscale::run,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.interpolate",
+            label: "Interpolate Frames…",
+            menu: &["Clip", "AI"],
+            shortcut: None,
+            params: interpolate::PARAMS,
+            enabled: interpolate::enabled,
+            run: interpolate::run,
+            journal: true,
             named: NamedKeys::NONE,
         },
         CommandSpec {
@@ -699,6 +723,13 @@ pub struct JobSpec<'a> {
     /// into a new folder ([`media_dir`]; a copy, with progress, when that is on another volume)
     /// before the result is applied, so a cache prune never removes media the project uses.
     pub media: bool,
+    /// Most result files this job may return (default: [`Limits::max_files`]). A job that knows
+    /// how many files it expects (one per frame) sets that number, so a frame job is not refused
+    /// by the general limit and a helper that writes more is.
+    pub max_files: Option<usize>,
+    /// Most bytes the result files of this job may take together (default:
+    /// [`Limits::max_result_bytes`]); a frame job sets its own bound, checked before it starts.
+    pub max_result_bytes: Option<u64>,
 }
 
 impl Default for JobSpec<'_> {
@@ -714,6 +745,8 @@ impl Default for JobSpec<'_> {
             finish: None,
             loose: false,
             media: false,
+            max_files: None,
+            max_result_bytes: None,
         }
     }
 }
@@ -728,7 +761,7 @@ pub type Finisher = fn(&[PathBuf], &Value, &dyn crate::Services, &dyn Fn() -> bo
 /// Start a `kind` job on `clips` of the active sequence (see the module docs). `wait` runs it to
 /// the end, result applied, before returning (not in a [`AiState::background`] host).
 pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
-    let JobSpec { kind, label, clips, params, context, timeout, prepare, finish, loose, media } = spec;
+    let JobSpec { kind, label, clips, params, context, timeout, prepare, finish, loose, media, max_files, max_result_bytes } = spec;
     if !APPLIED_KINDS.contains(&kind) {
         return Err(EngineError::Other(format!("`{kind}` jobs are not supported by this build")));
     }
@@ -766,7 +799,12 @@ pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
         s.log.push(crate::panels::Level::Info, "ai", m);
     }
     let outcome: Arc<Mutex<Option<Ready>>> = Arc::default();
-    let limits = Limits { timeout: timeout.unwrap_or(s.ai.limits.timeout).min(s.ai.limits.timeout), ..s.ai.limits };
+    let limits = Limits {
+        timeout: timeout.unwrap_or(s.ai.limits.timeout).min(s.ai.limits.timeout),
+        max_files: max_files.unwrap_or(s.ai.limits.max_files),
+        max_result_bytes: max_result_bytes.unwrap_or(s.ai.limits.max_result_bytes),
+        ..s.ai.limits
+    };
     let (prog, res, out, to) = (job.progress.clone(), job.result.clone(), outcome.clone(), media.clone());
     let (finish_context, services) = (context.clone(), s.services.clone());
     let run = move || {
@@ -1318,11 +1356,13 @@ pub fn apply_atomic(s: &mut Session, label: &str, steps: Vec<Step>) -> Result<()
     })
 }
 
-/// Apply a result. Only the protocol test kind is known; anything else (a job a later build
-/// started, or a kind this build refused to start) is refused, with nothing changed.
+/// Apply a result of a kind this build knows ([`APPLIED_KINDS`]); anything else (a job a later
+/// build started, or a kind this build refused to start) is refused, with nothing changed.
 fn apply(s: &mut Session, pj: &PendingAi, result: &JobResult, files: &[PathBuf]) -> Result<()> {
     match pj.kind {
         "echo" => apply_echo(s, &pj.fingerprint, result, files),
+        "upscale" => upscale::apply(s, pj, files),
+        "interpolate" => interpolate::apply(s, pj, files),
         #[cfg(test)]
         "testFrames" => media_tests::apply_test_frames(s, pj, files),
         k => Err(EngineError::Other(format!("results of `{k}` jobs cannot be applied by this build"))),
@@ -1393,6 +1433,10 @@ fn apply_echo(s: &mut Session, fp: &Fingerprint, result: &JobResult, files: &[Pa
 
 #[path = "ai_audio.rs"]
 pub mod audio;
+#[path = "ai_interpolate.rs"]
+pub mod interpolate;
+#[path = "ai_upscale.rs"]
+pub mod upscale;
 #[path = "ai_video.rs"]
 pub mod video;
 
