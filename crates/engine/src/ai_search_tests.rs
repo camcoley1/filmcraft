@@ -277,6 +277,31 @@ fn search_finds_the_right_item_and_time_best_first_and_marks_stale_media() {
 }
 
 #[test]
+fn a_hit_whose_item_now_plays_another_file_is_left_out() {
+    // R4: item ids come back after an undo (undo an import, import another file: same id), so an
+    // index entry can name an item that now plays a different file. Its hits are about the old
+    // file: they would open the wrong clip, so they are left out, not shown as merely stale.
+    let mut f = fixture("other-file", visual, 1);
+    f.s.execute("ai.indexProject", json!({"wait": true})).unwrap();
+    let other = f.dir.join("c.mp4");
+    make_movie(&other, DemoScene::Aurora, 160, 90, 24);
+    let mut p = (*f.s.project).clone();
+    if let Some(ItemKind::Media(m)) = p.item_mut(f.a).map(|i| &mut i.kind) {
+        m.media = MediaRef::File { path: other.to_string_lossy().to_string() };
+    }
+    f.s.project = std::sync::Arc::new(p);
+    let r = f.s.execute("ai.search", json!({"query": "ocean", "wait": true})).unwrap();
+    let h = hits(&r);
+    assert!(h.iter().all(|h| h["item"] != f.a.0), "no hit names the item that plays another file now: {r}");
+    assert!(h.iter().any(|h| h["item"] == f.b.0 && h["stale"] == false), "{r}");
+    // the file the item plays changed: indexing again embeds it, and its hits come back
+    f.s.execute("ai.indexProject", json!({"wait": true})).unwrap();
+    assert_eq!(f.helper.started().last().unwrap().inputs, [other.to_string_lossy().to_string()]);
+    let r = f.s.execute("ai.search", json!({"query": "ocean", "wait": true})).unwrap();
+    assert!(hits(&r).iter().any(|h| h["item"] == f.a.0 && h["stale"] == false), "{r}");
+}
+
+#[test]
 fn deleted_media_files_mark_their_hits_stale_and_are_not_sent_again() {
     let mut f = fixture("deleted-file", visual, 1);
     f.s.execute("ai.indexProject", json!({"wait": true})).unwrap();

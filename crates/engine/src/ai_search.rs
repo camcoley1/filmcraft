@@ -1220,11 +1220,16 @@ fn search_work(run: &mut Runner, out_dir: &Path, dir: &Path, query: &str, limit:
         if (score as f32) < MIN_SCORE {
             continue;
         }
-        // only items this index holds
+        // only items this index holds, and only while the item still plays the file that was
+        // indexed (item ids come back after an undo: another file under the same id is another clip)
         let Some(e) = entries.get(&item).filter(|e| e.frames > 0) else {
             dropped += 1;
             continue;
         };
+        if by_item.get(&item).is_some_and(|c| e.fingerprint.split('\u{1f}').next() != Some(c.path.as_str())) {
+            dropped += 1;
+            continue;
+        }
         visual.push(SearchHit { item: ItemId(item), name: String::new(), time: Tick::from_seconds_f64(t), score: score as f32, stale: stale_of(e) });
     }
     visual.sort_by(|a, b| b.score.total_cmp(&a.score));
