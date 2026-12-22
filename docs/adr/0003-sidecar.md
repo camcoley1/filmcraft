@@ -49,7 +49,10 @@ project pinned to Python 3.12). FilmCraft is its client.
    job is disabled with a reason (like `transcript.generate` without Whisper). `ai.status` probes
    the helper and `ai.connect {port}` picks another port. `enabled()` only reads the cached
    handshake. Only commands whose feature exists in this build are registered: the menu shows
-   Clip ▸ AI ▸ Connect AI Helper and nothing else until a feature lands. A job kind this build
+   Clip ▸ AI ▸ Connect AI Helper and the features ported so far (upscale: Clip ▸ AI ▸
+   High-Quality Upscale (not AI-enhanced)…, the helper's classical scaler, `ai_upscale.rs`;
+   interpolate: Clip ▸ AI ▸ Interpolate Frames…, `ai_interpolate.rs`; both publish PNG
+   sequences as project media). A job kind this build
    cannot apply is refused before the helper is asked, even if the helper offers it.
 5. **No helper I/O on the UI thread.** The desktop app turns on `AiState::background`
    (`ai::start_in_background`) before its first `ai.status`; from then every handshake runs on a
@@ -153,6 +156,11 @@ apply step, and nothing else. How it hooks in:
      step already opened them; then they stay where they are and the log says so. Publishing never replaces a file: the job's
      folder is made exclusively, the folders above it must not be links, and each file is a hard
      link or a `create_new` copy of a file `open_result` accepted.
+   - `max_files` / `max_result_bytes` when the job knows what it returns (a frame job: one file
+     per frame, each at most an uncompressed PNG): the helper's result is held to that instead of
+     the general `Limits` (256 files, 16 GiB), so a long clip is not refused after the work is
+     done and a helper that writes more is. Check the same bound, and the job's disk use, before
+     starting (`upscale::cost`).
 4. **Apply** in `ai::apply`'s arm: `apply_with_media` (media results) or `apply_atomic` with
    `Step`s, so the whole result is one undo step that is rolled back whole on any failure
    (`video::import_prepared`, then a relink with `video::shift_media_time`, which moves the source
