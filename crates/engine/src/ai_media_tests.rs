@@ -41,11 +41,16 @@ pub(super) fn apply_test_frames(s: &mut Session, pj: &PendingAi, files: &[PathBu
             .map_err(|_| EngineError::Other("not a sequence".into()))?,
     };
     let fail = pj.context["failStep"].as_u64() == Some(2);
+    let nested = pj.context["nestedCommand"].as_bool() == Some(true);
     let (clip, offset) = (ClipId(pj.context["clip"].as_u64().unwrap_or(0)), Tick(pj.context["offset"].as_i64().unwrap_or(0)));
     let seq = pj.fingerprint.seq;
     super::apply_with_media(s, pj, "Test Frames", files, move |_| {
         let step: Step = Box::new(move |s: &mut Session| {
             let item = video::import_prepared(s, &prep, "Test Frames", (1, 1), (false, false))?;
+            // a command run by the apply step, as features run `file.import` there
+            if nested {
+                s.execute("jobs.list", json!({}))?;
+            }
             if fail {
                 return Err(EngineError::Other("injected failure in step 2".into()));
             }
@@ -128,6 +133,8 @@ struct Opts {
     hold_prepare: Option<Arc<AtomicBool>>,
     /// `failStep: 2` in the apply step.
     fail_apply: bool,
+    /// The apply step runs a command before it fails or finishes.
+    nested_command: bool,
     loose: bool,
     media: bool,
     /// No finisher: the apply step opens the result.
@@ -140,7 +147,7 @@ fn frames_job(s: &mut Session, opts: Opts, wait: bool) -> crate::Result<Value> {
     let t = video::video_target(s, clip, 10_000).map_err(|e| EngineError::Other(format!("{e:?}")))?;
     let src = s.media.full_res_source(&s.project, t.item, &*s.services).unwrap();
     let frames = t.frames();
-    let Opts { fail_prepare, hold_prepare, fail_apply, loose, media, no_finish } = opts;
+    let Opts { fail_prepare, hold_prepare, fail_apply, nested_command, loose, media, no_finish } = opts;
     let prepare: super::Prepare = Box::new(move |dir: &Path, stop: &dyn Fn() -> bool, progress: &mut dyn FnMut(f64)| {
         if let Some(started) = hold_prepare {
             started.store(true, Ordering::SeqCst);
@@ -162,6 +169,9 @@ fn frames_job(s: &mut Session, opts: Opts, wait: bool) -> crate::Result<Value> {
     });
     if fail_apply {
         context["failStep"] = json!(2);
+    }
+    if nested_command {
+        context["nestedCommand"] = json!(true);
     }
     let clips = [clip];
     let spec = JobSpec {
@@ -328,6 +338,25 @@ fn media_results_outlive_the_cache_through_save_reopen_undo_and_redo() {
     f2.s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(clip_item(&f2.s), applied);
     assert_eq!(picture(&mut f2.s), picture(&mut f.s));
+}
+
+/// A command an apply step runs is nested in it: it does not apply another ready job's result
+/// inside this job's undo step, where this job's failure would roll it back while that job says it
+/// was applied (R1 review). Both results wait; the first one's apply fails after its command.
+#[test]
+fn a_command_run_while_applying_does_not_apply_another_job_inside_it() {
+    let mut f = fx("nested", ResultMode::Custom(echo_frames));
+    let first =
+        frames_job(&mut f.s, Opts { media: true, fail_apply: true, nested_command: true, ..Default::default() }, false).unwrap()["job"].as_u64().unwrap();
+    let second = frames_job(&mut f.s, Opts { media: true, ..Default::default() }, false).unwrap()["job"].as_u64().unwrap();
+    ready(&f.s, first);
+    ready(&f.s, second);
+    super::poll(&mut f.s);
+    finish(&mut f.s, second);
+    assert!(job_error(&f.s, first).is_some_and(|e| e.contains("injected failure")), "{:?}", job_error(&f.s, first));
+    assert_eq!(job_error(&f.s, second), None, "the second job applied");
+    assert_ne!(clip_item(&f.s), f.item, "and what it applied is in the project, not rolled back with the first");
+    assert_eq!(f.s.history.undo.last().map(|e| e.0.as_str()), Some("Test Frames"), "in an undo step of its own");
 }
 
 /// Each stage that can fail leaves the project as it was, outside the cache nothing, and in the

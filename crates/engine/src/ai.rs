@@ -967,7 +967,16 @@ pub fn poll(s: &mut Session) {
                 s.log.push(crate::panels::Level::Info, "ai", format!("{}: the result stays in {}", pj.label, m.path().display()));
             }
             pj.prepared = ready.prepared.take();
-            match apply(s, &pj, &ready.result, &ready.files) {
+            // The apply step runs inside a poll, which is outside any command (a UI frame, or
+            // before the outermost command). Commands it runs (`file.import`, transitions...) are
+            // nested: as outermost ones they would poll again and apply another job's result
+            // inside this one's undo step, rolled back with it when this one fails although that
+            // job says it was applied. A panic here must not leave the depth raised.
+            s.exec_depth = s.exec_depth.saturating_add(1);
+            let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(s, &pj, &ready.result, &ready.files)));
+            s.exec_depth = s.exec_depth.saturating_sub(1);
+            let applied = applied.unwrap_or_else(|_| Err(EngineError::Other("internal error while applying the result (see the crash log)".into())));
+            match applied {
                 Ok(()) => {
                     // applied: the project's media were published out of it ([`JobSpec::media`]);
                     // the job folder is no longer needed
