@@ -4615,6 +4615,8 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::marker_find::commands());
     #[cfg(feature = "sidecar")]
     v.extend(crate::ai::commands());
+    #[cfg(feature = "sidecar")]
+    v.extend(crate::ai::search::commands());
     // Edit ▸ Label ▸ <colour>, Paste Attributes, subclips, Video / Audio Options, Replace With Clip…
     // and their menu order
     crate::clip_ops::apply_layout(&mut v);

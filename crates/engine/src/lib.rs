@@ -1197,7 +1197,7 @@ impl Session {
         // A command that replaces the project is not preceded by a poll: a result that arrives
         // just before it is not applied to the project it discards (the next poll stops the job).
         #[cfg(feature = "sidecar")]
-        if self.exec_depth == 0 && !self.ai.jobs.is_empty() && !REPLACES_PROJECT.contains(&id) {
+        if self.exec_depth == 0 && (!self.ai.jobs.is_empty() || !self.ai.search.is_idle()) && !REPLACES_PROJECT.contains(&id) {
             if id == "jobs.cancel"
                 && let Some(job) = commands::checked_u64_p(&params, "job")
             {

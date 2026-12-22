@@ -630,6 +630,63 @@ async fn headless_ai_wait_completes_and_applies() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// Headless MCP indexes a project for visual search as a polled job (`ai.indexProject` with
+/// `wait: true` is in `LONG_COMMANDS`, so the session lock is not held while the helper embeds),
+/// reports what the index holds, and then finds the items by what they show.
+#[cfg(feature = "sidecar")]
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_indexes_in_the_background_and_finds_the_items() {
+    use filmcraft_engine::project::{ItemKind, MediaRef};
+    use filmcraft_sidecar::fake::{FakeHelper, ResultMode, Script};
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = demo();
+    // one media item backed by a real file (the fake helper never reads it; the index stats it)
+    let file = dir.path().join("shot.mov");
+    std::fs::write(&file, b"not decoded by the fake").unwrap();
+    let mut p = (*s.project).clone();
+    let template = p.items.values().find_map(|i| if let ItemKind::Media(m) = &i.kind { m.info.has_video().then(|| m.clone()) } else { None }).unwrap();
+    let mut m = template.clone();
+    m.media = MediaRef::File { path: file.to_string_lossy().into() };
+    m.offline = false;
+    let item = p.add_item("shot", filmcraft_engine::project::Label::Iris, ItemKind::Media(m), None);
+    s.project = Arc::new(p);
+    let meta = json!({"items": [{"index": 0, "id": item.0, "frames": 2}], "failed": [], "hits": [{"id": item.0, "time": 0.5, "score": 0.3}]});
+    let files = vec![("idx_0.f16".to_string(), vec![0u8; 2048]), ("idx_0.json".to_string(), br#"{"times": [0.25, 0.75]}"#.to_vec())];
+    let helper = FakeHelper::start(Script {
+        features: vec!["searchIndex".into(), "search".into()],
+        steps: 3,
+        result: ResultMode::Files { files, meta },
+        ..Default::default()
+    })
+    .unwrap();
+    s.ai.cache_root = Some(dir.path().join("cache"));
+    s.ai.token = Some("test".into());
+    s.ai.limits.poll_interval = std::time::Duration::from_millis(5);
+    s.execute("ai.connect", json!({"port": helper.port()})).unwrap();
+    let mut c = Client::start(s);
+    c.init().await;
+    let call = async {
+        let r = c.call(1, "command_run", json!({"id": "ai.indexProject", "params": {"items": [item.0], "wait": true}})).await;
+        let st = c.call(2, "command_run", json!({"id": "ai.searchResults", "params": {}})).await;
+        let found = c.call(3, "command_run", json!({"id": "ai.search", "params": {"query": "a red door", "wait": true}})).await;
+        (r, st, found)
+    };
+    let (r, st, found) = tokio::time::timeout(std::time::Duration::from_secs(30), call).await.expect("indexing with wait never returned");
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let out: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap_or("null")).unwrap();
+    // the polled job's report: the index folder and the frames it holds
+    assert_eq!(out["result"]["frames"], 2, "{out}");
+    assert!(out["result"]["path"].as_str().unwrap_or_default().contains("AI Index"), "{out}");
+    let st: Value = serde_json::from_str(st["result"]["content"][0]["text"].as_str().unwrap_or("null")).unwrap();
+    assert_eq!((st["indexing"].as_bool(), st["lastIndex"]["indexed"].as_u64()), (Some(false), Some(1)), "{st}");
+    let found: Value = serde_json::from_str(found["result"]["content"][0]["text"].as_str().unwrap_or("null")).unwrap();
+    let hits = found["hits"].as_array().cloned().unwrap_or_default();
+    assert_eq!(hits.len(), 1, "{found}");
+    assert_eq!((hits[0]["item"].as_u64(), hits[0]["name"].as_str()), (Some(item.0), Some("shot")));
+    assert!((hits[0]["seconds"].as_f64().unwrap_or_default() - 0.5).abs() < 1e-6, "{found}");
+    assert_eq!(helper.started().iter().map(|q| q.kind.as_str()).collect::<Vec<_>>(), ["searchIndex", "search"]);
+}
+
 /// The headless session behind `m`, for tests that wait on a background job without running a
 /// command (a command would apply the job's result).
 fn headless_session(m: &FilmcraftMcp) -> Arc<Mutex<Session>> {
