@@ -391,7 +391,7 @@ fn an_angle_whose_transcript_covers_only_part_of_it() {
         second.item = items[1];
         second.start = half;
         second.source_in = half;
-        second.duration = second.duration - half;
+        second.duration -= half;
         second.link = None;
         tr.items.push(second);
     });
