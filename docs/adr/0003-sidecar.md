@@ -49,7 +49,9 @@ project pinned to Python 3.12). FilmCraft is its client.
    job is disabled with a reason (like `transcript.generate` without Whisper). `ai.status` probes
    the helper and `ai.connect {port}` picks another port. `enabled()` only reads the cached
    handshake. Only commands whose feature exists in this build are registered: the menu shows
-   Clip ▸ AI ▸ Connect AI Helper and nothing else until a feature lands. A job kind this build
+   Clip ▸ AI ▸ Connect AI Helper and the features ported so far (stems: Clip ▸ AI ▸ Extract
+   Stems…, four WAV files published as project media into a "Stems: <clip>" bin and, with
+   `place`, on four new audio tracks, `ai_stems.rs`). A job kind this build
    cannot apply is refused before the helper is asked, even if the helper offers it.
 5. **No helper I/O on the UI thread.** The desktop app turns on `AiState::background`
    (`ai::start_in_background`) before its first `ai.status`; from then every handshake runs on a

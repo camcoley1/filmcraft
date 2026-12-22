@@ -255,7 +255,7 @@ fn unsupported_kinds_are_refused_before_the_helper_is_asked() {
     let mut f = fixture("unsupported", Script { features: vec!["echo".into(), "reframe".into(), "stems".into()], ..Default::default() });
     let before = snapshot(&f.s);
     let clips = [f.clip];
-    for kind in ["reframe", "stems", "search"] {
+    for kind in ["reframe", "search"] {
         let spec = super::JobSpec { kind, label: "x", clips: &clips, params: json!({}), context: Value::Null, timeout: None, ..Default::default() };
         let e = super::start_job(&mut f.s, spec, true).unwrap_err().to_string();
         assert!(e.contains("not supported"), "{kind}: {e}");

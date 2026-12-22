@@ -694,7 +694,7 @@ fn oversized(_: &JobRequest) -> Vec<(String, Vec<u8>)> {
 fn bad_or_oversized_results_change_nothing() {
     let cases: [(&str, ResultMode, &str); 4] = [
         ("st-bad-three", ResultMode::Custom(three_stems), "wrote no other.wav"),
-        ("st-bad-audio", ResultMode::Custom(not_audio), "importing the stems failed"),
+        ("st-bad-audio", ResultMode::Custom(not_audio), "unrecognised format"),
         ("st-bad-big", ResultMode::Custom(oversized), "larger than"),
         ("st-bad-outside", ResultMode::Outside, "outside"),
     ];
