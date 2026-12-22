@@ -41,7 +41,11 @@ pub struct SeqWord {
     pub index: usize,
     /// Audio track index (0 = A1).
     pub track: usize,
+    /// The speaker's name, as the Text panel shows it.
     pub speaker: Option<String>,
+    /// The speaker's index in the transcript of `item` (`Word::speaker`). Two speakers of one
+    /// transcript can share a name; this tells them apart.
+    pub speaker_id: Option<u32>,
     pub confidence: f32,
 }
 
@@ -95,6 +99,60 @@ pub fn sequence_speech(seq: &Sequence, transcripts: &Transcripts, media_of: impl
     SequenceSpeech { shown, hidden, trimmed }
 }
 
+/// Why the sequence transcript can't read the speech of an audio clip ([`unread_audio`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// Its media item has no transcript.
+    NoTranscript,
+    /// The clip is disabled.
+    Disabled,
+    /// The clip plays backwards.
+    Reversed,
+    /// The clip holds a frame.
+    FrameHold,
+    /// The clip's speed is not a positive number.
+    Speed,
+}
+
+/// An audio clip whose speech the sequence transcript can't read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnreadClip {
+    pub clip: ClipId,
+    /// Audio track index (0 = A1).
+    pub track: usize,
+    /// Sequence time.
+    pub range: TimeRange,
+    pub why: Unread,
+}
+
+/// The clips on unlocked audio tracks whose speech the sequence transcript can't read (see
+/// [`Unread`]). A cut takes every unlocked track, and nothing tells whether such a clip is silent, so
+/// Remove Pauses and Remove Filler Words keep its time unless asked not to. Locked tracks are left
+/// out: a cut never takes anything from them. Empty clips are left out too.
+pub fn unread_audio(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>) -> Vec<UnreadClip> {
+    let mut out = Vec::new();
+    for (ti, track) in seq.audio_tracks.iter().enumerate().filter(|(_, t)| !t.locked) {
+        for it in track.items.iter().filter(|it| it.duration > Tick::ZERO) {
+            // the same order of reasons as `collect_words` skips clips in
+            let why = if !it.enabled {
+                Unread::Disabled
+            } else if it.reverse {
+                Unread::Reversed
+            } else if it.frame_hold.is_some() {
+                Unread::FrameHold
+            } else if it.speed.is_nan() || it.speed <= 0.0 {
+                Unread::Speed
+            } else if !transcripts.contains_key(&media_of(it.item).unwrap_or(it.item)) {
+                Unread::NoTranscript
+            } else {
+                continue;
+            };
+            out.push(UnreadClip { clip: it.id, track: ti, range: it.range(), why });
+        }
+    }
+    out
+}
+
 /// Why the sequence transcript leaves a word out (the lists of [`SequenceSpeech`]).
 enum LeftOut {
     Hidden,
@@ -136,6 +194,7 @@ fn collect_words(
                     index: wi,
                     track: ti,
                     speaker: tr.speaker_name(w),
+                    speaker_id: w.speaker,
                     confidence: w.confidence,
                 };
                 if mid < it.start || mid >= it.end() {
@@ -391,7 +450,8 @@ pub const MAX_PHRASE_GAP: Tick = Tick(TICKS_PER_SECOND / 2);
 
 /// Filler words: word index ranges matching one of `fillers` (each a word or a phrase such as
 /// "you know"; case and punctuation ignored). The words of a phrase must follow each other in the
-/// recording, in one clip and one speaker, with no more than [`MAX_PHRASE_GAP`] between them.
+/// recording, in one clip and from one speaker (the same speaker id of that clip's transcript, not
+/// only the same name), with no more than [`MAX_PHRASE_GAP`] between them.
 pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Range<usize>> {
     let norm: Vec<String> = words.iter().map(SeqWord::normalized).collect();
     let mut phrases: Vec<Vec<String>> = fillers
@@ -401,7 +461,11 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
         .collect();
     // longest phrases first, so "you know" wins over a lone "you"
     phrases.sort_by_key(|p| std::cmp::Reverse(p.len()));
-    let joined = |a: &SeqWord, b: &SeqWord| a.clip == b.clip && a.index + 1 == b.index && a.speaker == b.speaker && b.start - a.end <= MAX_PHRASE_GAP;
+    // One speaker means one speaker id of the transcript: two speakers may share a name. The names are
+    // compared too, so a word whose name and id disagree is never joined.
+    let same_speaker = |a: &SeqWord, b: &SeqWord| a.speaker_id == b.speaker_id && a.speaker == b.speaker;
+    let joined =
+        |a: &SeqWord, b: &SeqWord| a.clip == b.clip && a.item == b.item && a.index + 1 == b.index && same_speaker(a, b) && b.start - a.end <= MAX_PHRASE_GAP;
     let mut out = Vec::new();
     let mut i = 0;
     while i < norm.len() {
@@ -418,11 +482,13 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
 }
 
 /// Timeline ranges removing the filler words `hits`: each word range snapped to the nearest frames,
-/// then pulled inward so no cut comes closer than `guard` to any other speech it reaches (a filler
-/// touching its neighbour keeps a `guard` sliver rather than clipping the neighbour). Other speech is
-/// every word that is not in a hit, and `others` (speech the transcript does not show, see
-/// [`sequence_speech`]). Fillers do not hold each other back, so fillers that touch leave no sliver
-/// between them, and fillers apart in time stay separate cuts.
+/// minus everything within `guard` of any other speech it reaches (a filler touching its neighbour
+/// keeps a `guard` sliver rather than clipping the neighbour). Where other speech is heard in the
+/// middle of a filler, the parts of the filler on both sides of it still go, as separate ranges, each
+/// snapped inward to frames; no range ever takes any of that speech. Other speech is every word that
+/// is not in a hit, and `others` (speech the transcript does not show, see [`sequence_speech`]).
+/// Fillers do not hold each other back, so fillers that touch leave no sliver between them, and
+/// fillers apart in time stay separate cuts.
 pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], others: &[TimeRange], guard: Tick, rate: FrameRate) -> Vec<TimeRange> {
     let guard = guard.max(Tick::ZERO);
     let mut filler = vec![false; words.len()];
@@ -446,16 +512,28 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], others:
     for h in hits {
         let (Some(first), Some(last)) = (words.get(h.start), h.end.checked_sub(1).and_then(|b| words.get(b))) else { continue };
         let mut s = rate.snap_nearest(first.start);
-        let mut e = rate.snap_nearest(last.end);
+        let e = rate.snap_nearest(last.end);
         let after = speech.partition_point(|r| r.start < first.start);
         if let Some(end) = after.checked_sub(1).and_then(|i| said.get(i))
-            && *end + guard > s
+            && end.saturating_add(guard) > s
         {
-            s = snap_up(rate, *end + guard);
+            s = snap_up(rate, end.saturating_add(guard));
         }
-        // Sorted by start, so the first one still going after the cut starts is the nearest.
-        if let Some(next) = speech[after..].iter().take_while(|r| r.start - guard < e).find(|r| r.end() + guard > s) {
-            e = rate.snap(next.start - guard);
+        // Sorted by start: walk the speech that starts inside the cut, keeping the part of the
+        // filler before each one and going on after it.
+        for r in speech.get(after..).unwrap_or_default().iter().take_while(|r| r.start.saturating_sub(guard) < e) {
+            let heard_until = r.end().saturating_add(guard);
+            if heard_until <= s {
+                continue;
+            }
+            let piece_end = rate.snap(r.start.saturating_sub(guard)).min(e);
+            if piece_end > s {
+                out.push(TimeRange::from_bounds(s, piece_end));
+            }
+            s = s.max(snap_up(rate, heard_until));
+            if s >= e {
+                break;
+            }
         }
         if e > s {
             out.push(TimeRange::from_bounds(s, e));

@@ -140,6 +140,7 @@ fn select_extract_and_lift_by_words() {
 fn remove_fillers_pauses_and_create_captions() {
     let (mut s, item, _) = session();
     s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    silent_music(&mut s);
     let before = s.active_sequence().unwrap().duration();
     let r = s.execute("transcript.removeFillers", json!({})).unwrap();
     assert_eq!(r["removed"], 1, "{r}");
@@ -963,9 +964,24 @@ impl MediaSource for UnsupportedVideoWithAudio {
     }
 }
 
-/// The demo project transcribed as single-speaker words `(text, start, end)` in seconds of the
-/// first A1 clip's media.
+/// The demo's music on A2 transcribed with no words: known to hold no speech, so the cuts may take
+/// it. Without a transcript nothing says it is silent, and Remove Pauses and Remove Filler Words keep
+/// its time (see `audio_without_a_transcript_is_never_taken_for_silence`).
+fn silent_music(s: &mut Session) {
+    let music = s.active_sequence().unwrap().audio_tracks[1].items[0].item;
+    s.execute("transcript.set", json!({"item": music.0, "transcript": {"language": "en", "words": []}})).unwrap();
+}
+
+/// [`session_with_untranscribed_music`] with [`silent_music`].
 fn session_with(list: &[(&str, f64, f64)]) -> Session {
+    let mut s = session_with_untranscribed_music(list);
+    silent_music(&mut s);
+    s
+}
+
+/// The demo project transcribed as single-speaker words `(text, start, end)` in seconds of the
+/// first A1 clip's media. The music on A2 has no transcript.
+fn session_with_untranscribed_music(list: &[(&str, f64, f64)]) -> Session {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
     let a = &s.active_sequence().unwrap().audio_tracks[0].items[0];
@@ -1074,6 +1090,7 @@ fn malformed_removal_params_fail_before_any_change() {
 fn undoing_a_filler_removal_restores_the_words_and_the_sequence() {
     let (mut s, item, _) = session();
     s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    silent_music(&mut s);
     let before = s.active_sequence().unwrap().clone();
     let words_before = words(&mut s);
     let r = s.execute("transcript.removeFillers", json!({"onsetGuardMs": 40})).unwrap();
@@ -1088,6 +1105,7 @@ fn undoing_a_filler_removal_restores_the_words_and_the_sequence() {
 fn a_phrase_filler_from_the_preference_goes_through_remove_fillers() {
     let (mut s, item, _) = session();
     s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    silent_music(&mut s);
     // "Hello um" is contiguous (0.1 s apart); "world. Second" is a 1.2 s pause apart
     s.execute("prefs.set", json!({"key": "mediaAnalysis.fillerWords", "value": "world second, hello um"})).unwrap();
     assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1);
@@ -1098,6 +1116,7 @@ fn a_phrase_filler_from_the_preference_goes_through_remove_fillers() {
 fn filler_list_and_onset_guard_come_from_preferences() {
     let (mut s, item, _) = session();
     s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    silent_music(&mut s);
     let get = |s: &mut Session, k: &str| s.execute("prefs.get", json!({"key": k})).unwrap();
     assert_eq!(get(&mut s, "mediaAnalysis.onsetGuardMs"), json!(0), "no guard out of the box");
     assert!(get(&mut s, "mediaAnalysis.fillerWords").as_str().unwrap().contains("um"));
@@ -1285,4 +1304,102 @@ fn a_phrase_filler_does_not_skip_a_word_the_other_track_shows() {
     let r = s.execute("transcript.removeFillers", json!({"fillers": ["um", "you know"]})).unwrap();
     assert_eq!(said_on_a2(&s), before);
     assert_eq!(r["removed"], 1, "the part of the filler before it still goes: {r}");
+}
+
+/// Two speakers of one recording can share a name, as a renamed or imported transcript gives:
+/// "you" from one and "know" from the other are not a "you know" to cut.
+#[test]
+fn a_phrase_filler_needs_one_speaker_not_one_name() {
+    let mut s = two_mics(&[], &[]);
+    let q = s.active_sequence().unwrap();
+    let a1 = &q.audio_tracks[0].items[0];
+    let (item, at) = (a1.item, a1.source_in);
+    let tick = |x: f64| (at + Tick::from_seconds_f64(x)).0;
+    for (speakers, removed) in [([0, 0], 1), ([0, 1], 0)] {
+        let said = [("so", 0.0, 0.3, 0), ("you", 1.0, 1.3, speakers[0]), ("know", 1.4, 1.7, speakers[1]), ("then", 3.0, 3.3, 0)];
+        let list: Vec<_> = said.iter().map(|w| json!({"text": w.0, "start": tick(w.1), "end": tick(w.2), "speaker": w.3})).collect();
+        let transcript = json!({"language": "en", "speakers": [{"name": "Guest"}, {"name": "Guest"}], "words": list});
+        s.execute("transcript.set", json!({"item": item.0, "transcript": transcript})).unwrap();
+        let r = s.execute("transcript.removeFillers", json!({"fillers": ["you know"]})).unwrap();
+        assert_eq!(r["removed"], removed, "speakers {speakers:?}: {r}");
+        if removed == 0 {
+            assert_eq!(words(&mut s), ["so", "you", "know", "then"]);
+        } else {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+/// The other microphone says a word in the middle of a long filler: the filler goes on both sides of
+/// it, and none of the word does.
+#[test]
+fn a_filler_goes_on_both_sides_of_a_word_the_other_microphone_says_inside_it() {
+    for guard in [0, 40] {
+        let mut s = two_mics(&[("so", 0.0, 0.3), ("um", 1.0, 2.6), ("then", 4.0, 4.3)], &[("yes", 1.7, 1.9)]);
+        let before = said_on_a2(&s);
+        let r = s.execute("transcript.removeFillers", json!({"onsetGuardMs": guard})).unwrap();
+        assert_eq!(said_on_a2(&s), before, "guard {guard}");
+        assert_eq!(r["removed"], 2, "guard {guard}: {r}");
+        assert!(removed_ticks(&r) > Tick::from_seconds_f64(1.1).0, "guard {guard}: all of the filler but the word goes: {r}");
+    }
+}
+
+/// How much of each word of A1's first clip is heard, over all A1 clips, in the recording's own time.
+fn said_on_a1(s: &Session) -> Vec<(String, Tick)> {
+    let clips = &s.active_sequence().unwrap().audio_tracks[0].items;
+    let item = clips[0].item;
+    let words = &s.project.transcripts[&item].words;
+    let heard = |w: &Word| {
+        clips
+            .iter()
+            .filter(|c| c.item == item)
+            .map(|c| (w.end.min(c.source_in + Tick((c.duration.0 as f64 * c.speed).round() as i64)) - w.start.max(c.source_in)).max(Tick::ZERO))
+            .fold(Tick::ZERO, |a, b| a + b)
+    };
+    words.iter().map(|w| (w.text.clone(), heard(w))).collect()
+}
+
+/// A2 holds the demo's music and has no transcript: nothing says it is silent, so neither command
+/// cuts into it unless asked to, and both say so.
+#[test]
+fn audio_without_a_transcript_is_never_taken_for_silence() {
+    let mut s = session_with_untranscribed_music(&[("one", 0.0, 0.3), ("um", 1.0, 1.4), ("two", 2.5, 2.8), ("three", 5.0, 5.3)]);
+    let music = s.active_sequence().unwrap().audio_tracks[1].items[0].clone();
+    assert!(!s.project.transcripts.contains_key(&music.item), "the premise: the music has no transcript");
+    let before = s.active_sequence().unwrap().clone();
+    for command in ["transcript.removePauses", "transcript.removeFillers"] {
+        let r = s.execute(command, json!({})).unwrap();
+        assert_eq!(r["removed"], 0, "{command}: {r}");
+        assert_eq!(r["untranscribed"], json!({"clips": 1, "tracks": ["A2"], "kept": true}), "{command}");
+        assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("A2")), "{command}: {r}");
+        assert_eq!(s.active_sequence().unwrap(), &before, "{command}");
+        // hostile values are refused before any change
+        for bad in [json!(5), json!("silent"), json!(["cut"])] {
+            assert!(s.execute(command, json!({"untranscribed": bad})).is_err(), "{command}: {bad}");
+            assert_eq!(s.active_sequence().unwrap(), &before, "{command}");
+        }
+    }
+    assert!(s.log.entries.iter().any(|e| e.level == crate::panels::Level::Warning && e.message.contains("A2")), "the Events panel tells it too");
+    let words_before = said_on_a1(&s);
+    // asked to cut through it, a lock on its track, or a transcript of it with no words: the cuts happen
+    let lock = |s: &mut Session| {
+        s.edit_sequence("Lock A2", |q, _, _| {
+            q.audio_tracks[1].locked = true;
+            Ok(())
+        })
+        .unwrap();
+    };
+    let ways: [(&str, fn(&mut Session), serde_json::Value); 3] =
+        [("cut", |_| {}, json!({"untranscribed": "cut"})), ("locked", lock, json!({})), ("silent", silent_music, json!({}))];
+    for (how, prepare, p) in ways {
+        let mut s = session_with_untranscribed_music(&[("one", 0.0, 0.3), ("um", 1.0, 1.4), ("two", 2.5, 2.8), ("three", 5.0, 5.3)]);
+        prepare(&mut s);
+        for command in ["transcript.removePauses", "transcript.removeFillers"] {
+            let r = s.execute(command, p.clone()).unwrap();
+            assert!(r["removed"].as_u64().is_some_and(|n| n > 0), "{how}: {command}: {r}");
+            assert_eq!(r["untranscribed"]["kept"], if how == "cut" { json!(false) } else { serde_json::Value::Null }, "{how}: {command}: {r}");
+        }
+        let kept: Vec<_> = said_on_a1(&s).into_iter().filter(|w| w.0 != "um").collect();
+        assert_eq!(kept, words_before.iter().filter(|w| w.0 != "um").cloned().collect::<Vec<_>>(), "{how}: every word but the filler is heard whole");
+    }
 }

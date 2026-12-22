@@ -291,6 +291,7 @@ fn captions_never_overlap_with_dense_words() {
             index: i as usize,
             track: 0,
             speaker: if i % 3 == 0 { Some("A".into()) } else { Some("B".into()) },
+            speaker_id: if i % 3 == 0 { Some(0) } else { Some(1) },
             confidence: 1.0,
         })
         .collect();
@@ -324,6 +325,7 @@ fn sw(text: &str, i: usize) -> SeqWord {
         index: i,
         track: 0,
         speaker: None,
+        speaker_id: None,
         confidence: 1.0,
     }
 }
@@ -423,6 +425,7 @@ fn indexed_word_lookup_bounds_work_after_a_long_transcript() {
                 index,
                 track: 0,
                 speaker: None,
+                speaker_id: None,
                 confidence: 1.0,
             }
         })
@@ -487,6 +490,7 @@ fn transcript_words_with_spaces_or_no_text_keep_captions_animated() {
         index: 0,
         track: 0,
         speaker: None,
+        speaker_id: None,
         confidence: 1.0,
     };
     let w = vec![word("I", 0.0, 0.2), word("love", 0.2, 0.5), word("New York", 0.5, 1.1), word("", 1.1, 1.2), word("pizza.", 1.2, 1.7)];
@@ -507,7 +511,18 @@ fn one(words: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
 }
 
 fn word(text: &str, start: f64, end: f64) -> SeqWord {
-    SeqWord { text: text.into(), start: s(start), end: s(end), clip: ClipId(1), item: MEDIA, index: 0, track: 0, speaker: None, confidence: 1.0 }
+    SeqWord {
+        text: text.into(),
+        start: s(start),
+        end: s(end),
+        clip: ClipId(1),
+        item: MEDIA,
+        index: 0,
+        track: 0,
+        speaker: None,
+        speaker_id: None,
+        confidence: 1.0,
+    }
 }
 
 #[test]
@@ -704,4 +719,129 @@ fn cuts_keep_clear_of_speech_the_transcript_hides() {
         }
     }
     assert!(cut > 0, "some fillers are still cut");
+}
+
+/// Two speakers of one transcript may share a name: "you" from one and "know" from the other are no
+/// "you know", however the names read.
+#[test]
+fn a_phrase_filler_is_said_by_one_speaker_id() {
+    let you_know = ["you know".to_string()];
+    let said_by = |w: SeqWord, id: u32| SeqWord { speaker: Some("Guest".into()), speaker_id: Some(id), ..w };
+    let pair = |a: u32, b: u32| [said_by(word("you", 0.0, 0.3), a), SeqWord { index: 1, ..said_by(word("know", 0.4, 0.7), b) }];
+    assert_eq!(find_fillers(&pair(0, 0), &you_know), one(0..2), "the premise: one speaker says it");
+    assert!(find_fillers(&pair(0, 1), &you_know).is_empty());
+    // a speaker of another media item is another speaker, even with the same index
+    let mut other = pair(0, 0);
+    other[1].item = ItemId(2);
+    assert!(find_fillers(&other, &you_know).is_empty());
+}
+
+/// The protected speech a cut must stay clear of, as `[start, end)` widened by `guard`.
+fn near_speech(words: &[SeqWord], hits: &[std::ops::Range<usize>], others: &[TimeRange], guard: Tick) -> Vec<(Tick, Tick)> {
+    let in_hit = |i: usize| hits.iter().any(|h| h.contains(&i));
+    let kept = words.iter().enumerate().filter(|(i, _)| !in_hit(*i)).map(|(_, w)| w.range()).chain(others.iter().copied());
+    kept.map(|r| (r.start - guard, r.end() + guard)).collect()
+}
+
+/// Speech heard in the middle of a filler keeps only itself: the filler goes on both sides of it.
+#[test]
+fn a_filler_goes_on_both_sides_of_speech_heard_inside_it() {
+    let w = [word("so", 0.0, 0.3), word("um", 1.0, 2.6), word("then", 4.0, 4.3)];
+    let hits = find_fillers(&w, &["um".to_string()]);
+    let others = [TimeRange::from_bounds(s(1.7), s(1.9))];
+    for g in [Tick::ZERO, s(0.04)] {
+        let cuts = filler_ranges(&w, &hits, &others, g, R);
+        assert_eq!(cuts.len(), 2, "{cuts:?}");
+        for c in &cuts {
+            assert!(near_speech(&w, &hits, &others, g).iter().all(|(a, b)| c.end() <= *a || c.start >= *b), "{c:?} reaches speech");
+        }
+        assert!(cuts[0].start <= s(1.0) + R.frame_duration() && cuts[1].end() >= s(2.6) - R.frame_duration(), "{cuts:?}");
+        let cut: Tick = cuts.iter().map(|c| c.duration).fold(Tick::ZERO, |a, b| a + b);
+        // 1.6 s of filler, less 0.2 s of speech, its guards and a frame lost to snapping at each cut edge
+        assert!(cut > s(1.1), "all but the speech and its guard goes: {cuts:?}");
+    }
+    // two pieces of speech inside one filler, one touching its end: three parts would be two cuts
+    let others = [TimeRange::from_bounds(s(1.2), s(1.3)), TimeRange::from_bounds(s(2.0), s(2.7))];
+    assert_eq!(filler_ranges(&w, &hits, &others, Tick::ZERO, R).len(), 2);
+}
+
+/// Random fillers, words and hidden speech: every whole frame of a filler that is clear of all
+/// other speech by the guard is cut, and nothing outside the fillers is.
+#[test]
+fn every_frame_of_a_filler_clear_of_speech_goes() {
+    let mut rng = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |n: u64| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng % n) as f64 / 100.0
+    };
+    let fd = R.frame_duration();
+    let mut split = 0;
+    for _ in 0..300 {
+        let mut at = 0.0;
+        let mut words = Vec::new();
+        for i in 0..10 {
+            let start = at + next(60);
+            at = start + next(150);
+            words.push(word(if i % 3 == 1 { "um" } else { "so" }, start, at));
+        }
+        let others: Vec<TimeRange> = (0..4)
+            .map(|_| {
+                let start = next(1000);
+                TimeRange::from_bounds(s(start), s(start + next(40)))
+            })
+            .collect();
+        let hits = find_fillers(&words, &["um".to_string()]);
+        for g in [Tick::ZERO, s(0.04)] {
+            let cuts = filler_ranges(&words, &hits, &others, g, R);
+            let near = near_speech(&words, &hits, &others, g);
+            let cut = |a: Tick, b: Tick| cuts.iter().any(|c| c.start <= a && b <= c.end());
+            for h in &hits {
+                let (a, b) = (R.snap_nearest(words[h.start].start), R.snap_nearest(words[h.end - 1].end));
+                let mut pieces = 0;
+                let mut was_cut = false;
+                let mut f = a;
+                while f + fd <= b {
+                    let clear = near.iter().all(|(x, y)| f + fd <= *x || f >= *y);
+                    assert!(!clear || cut(f, f + fd), "frame at {f:?} of {h:?} is clear of speech but kept: {cuts:?}");
+                    let now = cut(f, f + fd);
+                    pieces += usize::from(now && !was_cut);
+                    was_cut = now;
+                    f = R.tick_of(R.frame_at(f) + 1);
+                }
+                split += usize::from(pieces > 1);
+            }
+            for c in &cuts {
+                let inside = hits.iter().any(|h| R.snap_nearest(words[h.start].start) <= c.start && c.end() <= R.snap_nearest(words[h.end - 1].end));
+                assert!(inside, "{c:?} is outside every filler");
+            }
+        }
+    }
+    assert!(split > 0, "some fillers have speech inside them");
+}
+
+#[test]
+fn audio_the_transcript_cannot_read_is_listed() {
+    let mut q = seq();
+    q.audio_tracks[0].items.push(clip(100, 0.0, 4.0, 0.0));
+    // A2: a clip without a transcript, then a disabled, a reversed and a held one of the transcribed media
+    let mut untranscribed = clip(101, 0.0, 1.0, 0.0);
+    untranscribed.item = ItemId(9);
+    let mut disabled = clip(102, 1.0, 1.0, 0.0);
+    disabled.enabled = false;
+    let mut reversed = clip(103, 2.0, 1.0, 0.0);
+    reversed.reverse = true;
+    let mut held = clip(104, 3.0, 1.0, 0.0);
+    held.frame_hold = Some(Tick::ZERO);
+    q.audio_tracks[1].items.extend([untranscribed, disabled, reversed, held]);
+    let unread = unread_audio(&q, &transcripts(), |_| None);
+    let got: Vec<(u64, usize, Unread)> = unread.iter().map(|c| (c.clip.0, c.track, c.why)).collect();
+    assert_eq!(got, [(101, 1, Unread::NoTranscript), (102, 1, Unread::Disabled), (103, 1, Unread::Reversed), (104, 1, Unread::FrameHold)]);
+    assert_eq!(unread[0].range, TimeRange::from_bounds(s(0.0), s(1.0)));
+    // a subclip of the transcribed media reads its transcript
+    assert!(unread_audio(&q, &transcripts(), |i| (i == ItemId(9)).then_some(MEDIA)).iter().all(|c| c.clip != ClipId(101)));
+    // a cut never takes a locked track
+    q.audio_tracks[1].locked = true;
+    assert!(unread_audio(&q, &transcripts(), |_| None).is_empty());
 }
