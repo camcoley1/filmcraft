@@ -4,10 +4,12 @@
 //! |---|---|---|
 //! | `ai.status` | (none) | probes the helper; `{connected, probing, port, version, protocol, features, reason}` |
 //! | `ai.connect {port=9877}` | Clip ▸ AI | connects to the helper on another port |
+//! | `ai.enhanceSpeech` | Clip ▸ AI | M6c: [`enhance`] |
+//! | `ai.beatGrid` `ai.musicFit` | Sequence ▸ AI | M6d: [`beats`] |
 //! | `ai.echo` | (none) | the protocol test kind |
 //!
-//! This is the connection only: no AI feature is ported yet. A job kind the engine cannot apply is
-//! refused before the helper is asked ([`apply`] knows `echo` only).
+//! A job kind the engine cannot apply is refused before the helper is asked ([`APPLIED_KINDS`],
+//! [`apply`]).
 //!
 //! Every `ai.*` job command is disabled with a reason while no compatible helper is connected
 //! ([`NOT_CONNECTED`], a protocol mismatch, a helper without the feature). `enabled()` only reads
@@ -66,10 +68,10 @@ pub(crate) const NOT_CONNECTED: &str = "AI helper not running (start craft-ai: c
 /// The job kinds whose results this build can apply. A helper may offer more; they are refused
 /// here before the helper is asked.
 #[cfg(not(test))]
-pub const APPLIED_KINDS: &[&str] = &["echo"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "enhance", "beats"];
 /// The test build also applies `testFrames`, the shared code's test kind (`ai_media_tests.rs`).
 #[cfg(test)]
-pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "enhance", "beats"];
 
 /// Job folders changed (or heartbeat-touched) within this are never pruned: a job of another
 /// window or another FilmCraft.
@@ -311,6 +313,39 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: connect,
             journal: false,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.enhanceSpeech",
+            label: "Enhance Speech…",
+            menu: &["Clip", "AI"],
+            shortcut: None,
+            params: enhance::PARAMS,
+            enabled: enhance::enabled,
+            run: enhance::run,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.beatGrid",
+            label: "Add Beat Markers",
+            menu: &["Sequence", "AI"],
+            shortcut: None,
+            params: beats::GRID_PARAMS,
+            enabled: beats::grid_enabled,
+            run: beats::run_grid,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.musicFit",
+            label: "Fit Music to Length…",
+            menu: &["Sequence", "AI"],
+            shortcut: None,
+            params: beats::FIT_PARAMS,
+            enabled: beats::fit_enabled,
+            run: beats::run_fit,
+            journal: true,
             named: NamedKeys::NONE,
         },
         CommandSpec {
@@ -1318,11 +1353,13 @@ pub fn apply_atomic(s: &mut Session, label: &str, steps: Vec<Step>) -> Result<()
     })
 }
 
-/// Apply a result. Only the protocol test kind is known; anything else (a job a later build
-/// started, or a kind this build refused to start) is refused, with nothing changed.
+/// Apply a result of a kind this build knows ([`APPLIED_KINDS`]); anything else (a job a later
+/// build started, or a kind this build refused to start) is refused, with nothing changed.
 fn apply(s: &mut Session, pj: &PendingAi, result: &JobResult, files: &[PathBuf]) -> Result<()> {
     match pj.kind {
         "echo" => apply_echo(s, &pj.fingerprint, result, files),
+        "enhance" => enhance::apply(s, pj, files),
+        "beats" => beats::apply(s, pj, files),
         #[cfg(test)]
         "testFrames" => media_tests::apply_test_frames(s, pj, files),
         k => Err(EngineError::Other(format!("results of `{k}` jobs cannot be applied by this build"))),
@@ -1393,6 +1430,10 @@ fn apply_echo(s: &mut Session, fp: &Fingerprint, result: &JobResult, files: &[Pa
 
 #[path = "ai_audio.rs"]
 pub mod audio;
+#[path = "ai_beats.rs"]
+pub mod beats;
+#[path = "ai_enhance.rs"]
+pub mod enhance;
 #[path = "ai_video.rs"]
 pub mod video;
 
