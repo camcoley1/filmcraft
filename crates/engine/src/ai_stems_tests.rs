@@ -787,3 +787,40 @@ fn remixed_clips_are_refused() {
     assert!(e.contains("remixed"), "{e}");
     assert!(f.helper.started().is_empty());
 }
+
+/// Applying stems is not a File ▸ Import: Project Settings ▸ Ingest (copies next to the media)
+/// and Automatically transcribe clips must not act on them. Through `file.import`, ingest copied
+/// the stems into `Ingested Media/` inside the job's media folder, so a failed apply left those
+/// copies outside the cache (the folder could not be removed), and with auto-transcribe on but no
+/// speech to text every stems job failed.
+#[test]
+fn import_settings_do_not_act_on_stems() {
+    let mut f = helper("st-ingest-fail", short_bass);
+    let media = f.cache.join("media");
+    std::sync::Arc::make_mut(&mut f.s.project).settings.ingest =
+        filmcraft_project::IngestSettings { enabled: true, action: filmcraft_project::IngestAction::Copy, ..Default::default() };
+    super::super::ensure_project_id(&mut f.s);
+    let e = f.s.execute("ai.stems", json!({"wait": true})).unwrap_err().to_string();
+    assert!(e.contains("bass stem is not as long as the decoded source"), "{e}");
+    assert!(!media.join("AI Media").join(&f.s.project.id).exists(), "nothing is left outside the cache");
+
+    let mut f = helper("st-ingest-ok", stems);
+    let media = f.cache.join("media");
+    std::sync::Arc::make_mut(&mut f.s.project).settings.ingest =
+        filmcraft_project::IngestSettings { enabled: true, action: filmcraft_project::IngestAction::Copy, ..Default::default() };
+    f.s.prefs.media_analysis.auto_transcribe = true;
+    f.s.prefs.media_analysis.auto_transcribe_scope = "allImported".into();
+    let r = f.s.execute("ai.stems", json!({"wait": true})).unwrap();
+    assert_eq!(r["applied"], true, "{r}");
+    assert_eq!(bin_items(&f, "Stems: interview"), ["vocals.wav", "drums.wav", "bass.wav", "other.wav"]);
+    let stems = media.join("AI Media").join(&f.s.project.id).join("stems");
+    for it in f.s.project.items.values() {
+        if let Some(m) = it.as_media().filter(|_| it.name.ends_with(".wav")) {
+            let filmcraft_project::MediaRef::File { path } = &m.media else { panic!("a file") };
+            assert!(std::path::Path::new(path).parent().and_then(|d| d.parent()) == Some(stems.as_path()), "the published stem, not a copy: {path}");
+        }
+    }
+    let job = std::fs::read_dir(&stems).unwrap().next().unwrap().unwrap().path();
+    let names: Vec<String> = std::fs::read_dir(&job).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(names.len(), 4, "only the four stems: {names:?}");
+}

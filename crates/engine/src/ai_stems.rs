@@ -184,11 +184,17 @@ pub(crate) fn apply(s: &mut Session, pj: &super::PendingAi, files: &[std::path::
         let paths: Vec<String> = moved.iter().map(|p| p.to_string_lossy().to_string()).collect();
         let import: super::Step = Box::new(move |s: &mut Session| {
             let bin: BinId = s.edit("Extract Stems", |pr, _| Ok(pr.add_bin(&bin_name, None)))?;
-            let r = s.execute("file.import", json!({"paths": paths, "bin": bin.0}))?;
-            let errors = r.get("errors").and_then(Value::as_array).map_or(0, Vec::len);
-            let items: Vec<ItemId> = r.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(ItemId).collect();
-            if errors > 0 || items.len() != STEMS.len() {
-                return Err(EngineError::Other(format!("importing the stems failed: {}", r.get("errors").cloned().unwrap_or_default())));
+            // each stem imported as a media file, not through File ▸ Import: Project Settings ▸
+            // Ingest would copy the stems out of their folder (left behind when this apply fails)
+            // and Automatically transcribe clips would fail the apply without speech to text
+            let mut items: Vec<ItemId> = Vec::with_capacity(paths.len());
+            for path in &paths {
+                let id =
+                    crate::commands::import_streamed(s, path, Some(bin)).map_err(|e| EngineError::Other(format!("importing the stems failed: {path}: {e}")))?;
+                items.push(id);
+            }
+            if items.len() != STEMS.len() {
+                return Err(EngineError::Other("importing the stems failed: not four stems".into()));
             }
             for (stem, item) in STEMS.iter().zip(&items) {
                 let d = s.project.item(*item).and_then(|i| i.as_media()).map(|m| m.info.duration.0 as f64 / TICKS_PER_SECOND as f64);
