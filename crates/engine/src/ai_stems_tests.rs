@@ -766,3 +766,24 @@ fn a_clip_listed_twice_is_split_once_and_bad_params_start_nothing() {
     }
     assert_eq!(f.helper.started().len(), 1, "a refused call asks the helper nothing");
 }
+
+/// A remixed clip plays pieces from anywhere in its media, so stems of the range it spans would
+/// not line up: it is refused before the helper is asked (the shared audio target's rule; fork
+/// main's stems did not check this).
+#[test]
+fn remixed_clips_are_refused() {
+    let mut f = helper("st-remix", stems);
+    let seq = f.s.state.active_sequence.unwrap();
+    let clip = f.clip;
+    f.s.edit("Remix", |pr, _| {
+        let e: filmcraft_project::EffectInstance =
+            serde_json::from_value(json!({"effect": filmcraft_render::remix::EFFECT, "enabled": true, "params": {}})).unwrap();
+        pr.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(e);
+        Ok(())
+    })
+    .unwrap();
+    assert!(f.s.is_enabled("ai.stems"), "enabled, so the command can say why");
+    let e = f.s.execute("ai.stems", json!({"wait": true})).unwrap_err().to_string();
+    assert!(e.contains("remixed"), "{e}");
+    assert!(f.helper.started().is_empty());
+}
