@@ -206,6 +206,12 @@ pub struct Preferences {
     /// and `prefs.reset` refuse this section ([`crate::Session::set_agent_settings`] is the dialog's
     /// way in).
     pub integrations: Integrations,
+    /// Choices about the AI features that only the person at this computer makes, in their own
+    /// dialogs: Generative Extend's "Don't ask again for this project"
+    /// ([`crate::ai::extend::AiPrefs`]). No command changes them (`prefs.set` and `prefs.reset`
+    /// with a category refuse `ai`), and a project file never carries them.
+    #[cfg(feature = "sidecar")]
+    pub ai: crate::ai::extend::AiPrefs,
 }
 
 impl Default for Preferences {
@@ -234,6 +240,8 @@ impl Default for Preferences {
             project_panel: Default::default(),
             media_browser: Default::default(),
             integrations: Default::default(),
+            #[cfg(feature = "sidecar")]
+            ai: Default::default(),
         }
     }
 }

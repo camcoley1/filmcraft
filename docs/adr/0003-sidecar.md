@@ -167,3 +167,28 @@ apply step, and nothing else. How it hooks in:
    feature's result format): happy path, stale project, cancel, bad or oversized result, undo and
    redo, save and reopen. `crates/engine/src/ai_media_tests.rs` drives the shared code through a
    test-only kind (`testFrames`) and is the model for a media feature's tests.
+
+## Paid online services (Generative Extend)
+
+`ai.generativeExtend` (`crates/engine/src/ai_extend.rs`, Clip ▸ AI) is the one feature whose
+helper calls a paid online service. The helper holds the account; FilmCraft never sees it, and no
+key, key name, account or service address is in FilmCraft's code, tests or logs. Rules:
+
+1. **Nothing is sent without a yes.** A new request needs `confirm: true` (the dialog's Generate
+   sends it), or "Don't ask again for this project" chosen in that dialog on this computer. The
+   refusal and the dialog both show what is sent, to whom, the model and the estimated cost
+   (`ai::extend::quote`, at the rate listed on the date in `RATES_READ`) before anything is sent.
+2. **The choice not to be asked is a preference of this computer, never a project setting.** It
+   is kept in the preferences (`ai.generativeExtendNoConfirm`, one entry per project id and file
+   path), set only by the dialog (`ai::extend::remember_no_confirm`, not a command; `prefs.set`
+   and `prefs.reset` refuse the `ai` section). Opening someone else's project can never spend
+   money. Fork projects that carry the old `generative_extend_no_confirm` project setting load as
+   before; the setting is ignored and not written again.
+3. **Tests reach only the scripted fake.** Builds with tests (`cfg(test)`, or the engine's
+   `fake-service` feature that the UI and automation tests turn on as a dev-dependency) refuse to
+   send a request unless `ai::extend::use_fake_service` named the scripted fake helper's port and
+   that helper answers as the fake. The switch is in no project or preference and refuses in a
+   release build.
+4. **Results are project media** (`JobSpec::media`), checked on the job's thread (a video with a
+   picture, a length and a decodable first frame); a failed, stopped or refused job leaves nothing
+   behind, as for every media feature.

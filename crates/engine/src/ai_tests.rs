@@ -130,16 +130,16 @@ fn no_helper_disables_the_echo_job_with_a_reason() {
     assert!(s.execute("ai.connect", json!({"port": 0})).is_err());
 }
 
-/// The connection only: Connect AI Helper is the one menu entry (Clip ▸ AI), and no feature
-/// command exists until its own port step lands.
+/// Connect AI Helper and the ported features are the AI menu entries (Clip ▸ AI); no other
+/// feature command exists until its own port step lands.
 #[test]
-fn connect_is_the_only_ai_menu_entry() {
+fn connect_and_the_ported_features_are_the_only_ai_menu_entries() {
     let ai: Vec<_> = crate::command_specs().iter().filter(|c| c.id.starts_with("ai.")).collect();
     let mut ids: Vec<&str> = ai.iter().map(|c| c.id).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["ai.connect", "ai.echo", "ai.status"]);
+    assert_eq!(ids, ["ai.connect", "ai.echo", "ai.generativeExtend", "ai.status"]);
     let in_menus: Vec<_> = ai.iter().filter(|c| !c.menu.is_empty()).map(|c| (c.id, c.menu)).collect();
-    assert_eq!(in_menus, [("ai.connect", &["Clip", "AI"][..])]);
+    assert_eq!(in_menus, [("ai.connect", &["Clip", "AI"][..]), ("ai.generativeExtend", &["Clip", "AI"][..])]);
 }
 
 #[test]

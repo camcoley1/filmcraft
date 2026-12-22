@@ -5,9 +5,10 @@
 //! | `ai.status` | (none) | probes the helper; `{connected, probing, port, version, protocol, features, reason}` |
 //! | `ai.connect {port=9877}` | Clip ▸ AI | connects to the helper on another port |
 //! | `ai.echo` | (none) | the protocol test kind |
+//! | `ai.generativeExtend` | Clip ▸ AI | Generative Extend ([`extend`]) |
 //!
-//! This is the connection only: no AI feature is ported yet. A job kind the engine cannot apply is
-//! refused before the helper is asked ([`apply`] knows `echo` only).
+//! A job kind the engine cannot apply is refused before the helper is asked ([`apply`] knows
+//! `echo` and the ported features in [`APPLIED_KINDS`]).
 //!
 //! Every `ai.*` job command is disabled with a reason while no compatible helper is connected
 //! ([`NOT_CONNECTED`], a protocol mismatch, a helper without the feature). `enabled()` only reads
@@ -66,10 +67,10 @@ pub(crate) const NOT_CONNECTED: &str = "AI helper not running (start craft-ai: c
 /// The job kinds whose results this build can apply. A helper may offer more; they are refused
 /// here before the helper is asked.
 #[cfg(not(test))]
-pub const APPLIED_KINDS: &[&str] = &["echo"];
+pub const APPLIED_KINDS: &[&str] = &["echo", extend::KIND];
 /// The test build also applies `testFrames`, the shared code's test kind (`ai_media_tests.rs`).
 #[cfg(test)]
-pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames"];
+pub const APPLIED_KINDS: &[&str] = &["echo", extend::KIND, "testFrames"];
 
 /// Job folders changed (or heartbeat-touched) within this are never pruned: a job of another
 /// window or another FilmCraft.
@@ -115,6 +116,9 @@ pub struct AiState {
     /// When the helper was last asked (background hosts ask again every [`REPROBE`], so a helper
     /// started later, or one whose models became ready, is seen without a click).
     pub last_probe: Option<web_time::Instant>,
+    /// Test builds only: the port of the scripted fake helper that paid-service requests may go to
+    /// (`extend::use_fake_service`); never in the project or the preferences.
+    pub(crate) fake_service: Option<u16>,
 }
 
 /// How often a background host asks the helper again.
@@ -135,6 +139,7 @@ impl Default for AiState {
             jobs: Vec::new(),
             token: None,
             last_probe: None,
+            fake_service: None,
         }
     }
 }
@@ -290,7 +295,7 @@ pub(crate) fn helper_ready(s: &Session, feature: &str) -> std::result::Result<()
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
-    vec![
+    let mut v = vec![
         CommandSpec {
             id: "ai.status",
             label: "AI Helper Status",
@@ -328,7 +333,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             journal: true,
             named: NamedKeys::NONE,
         },
-    ]
+    ];
+    v.extend(extend::commands());
+    v
 }
 
 // ---------- connection ----------
@@ -1323,6 +1330,7 @@ pub fn apply_atomic(s: &mut Session, label: &str, steps: Vec<Step>) -> Result<()
 fn apply(s: &mut Session, pj: &PendingAi, result: &JobResult, files: &[PathBuf]) -> Result<()> {
     match pj.kind {
         "echo" => apply_echo(s, &pj.fingerprint, result, files),
+        extend::KIND => extend::apply(s, pj, result, files),
         #[cfg(test)]
         "testFrames" => media_tests::apply_test_frames(s, pj, files),
         k => Err(EngineError::Other(format!("results of `{k}` jobs cannot be applied by this build"))),
@@ -1393,6 +1401,8 @@ fn apply_echo(s: &mut Session, fp: &Fingerprint, result: &JobResult, files: &[Pa
 
 #[path = "ai_audio.rs"]
 pub mod audio;
+#[path = "ai_extend.rs"]
+pub mod extend;
 #[path = "ai_video.rs"]
 pub mod video;
 
