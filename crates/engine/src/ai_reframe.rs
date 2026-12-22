@@ -13,14 +13,14 @@
 //! the helper measured it. Motion is left as it is.
 //!
 //! A clip that is rotated, scaled non-uniformly, whose pixels have another aspect than the
-//! sequence's, or that has more than one Auto Reframe is refused before the helper is asked, since
+//! sequence's, that has more than one Auto Reframe, or whose Auto Reframe has an active mask is refused before the helper is asked, since
 //! the crop would not land where it was measured.
 //!
 //! Fork `main` wrote the path as Motion Position keyframes with a fixed Motion Scale; here the
 //! effect's explicit path mode carries it, so Motion stays the user's.
 
 use filmcraft_geom::Vec2;
-use filmcraft_project::{ClipId, Keyframe, MediaRef, Param, ParamValue, TrackKind, find_effect};
+use filmcraft_project::{ClipId, Keyframe, MaskMode, MediaRef, Param, ParamValue, TrackKind, find_effect};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
 
@@ -98,6 +98,11 @@ fn check_clip(s: &Session, c: ClipId) -> std::result::Result<(String, (u32, u32)
     }
     if it.effects.iter().filter(|e| e.effect == "auto_reframe").count() > 1 {
         return Err(format!("{}: it has more than one Auto Reframe; remove all but one first", it.name));
+    }
+    // a masked Auto Reframe works inside the layer, without the cover that makes the window the
+    // frame: the helper's crop would not be what is shown
+    if it.effects.iter().any(|e| e.effect == "auto_reframe" && e.masks.iter().any(|m| m.mode != MaskMode::None)) {
+        return Err(format!("{}: its Auto Reframe has a mask; remove the mask or set its mode to None first", it.name));
     }
     Ok((path.clone(), (v.width, v.height)))
 }

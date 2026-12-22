@@ -5,7 +5,7 @@
 use filmcraft_geom::Vec2;
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator};
-use filmcraft_project::{EffectInstance, Keyframe, Mask, MaskPath, Param, ParamValue};
+use filmcraft_project::{EffectInstance, Keyframe, Mask, MaskMode, MaskPath, Param, ParamValue};
 use filmcraft_render::{RenderOptions, SourceMap};
 use filmcraft_sidecar::JobRequest;
 use filmcraft_sidecar::fake::{ResultMode, Script};
@@ -419,7 +419,10 @@ fn an_existing_auto_reframe_takes_the_path() {
     f.s.edit("Mask", |pr, _| {
         let it = &mut pr.sequence_mut(seq).unwrap().video_tracks[0].items[0];
         let e = it.effects.iter_mut().find(|e| e.effect == "auto_reframe").unwrap();
-        e.masks.push(Mask::new("m", MaskPath::rect(0.0, 0.0, 64.0, 36.0)));
+        // an inactive mask (mode None): an active one is refused (`a_masked_auto_reframe_is_refused`)
+        let mut m = Mask::new("m", MaskPath::rect(0.0, 0.0, 64.0, 36.0));
+        m.mode = MaskMode::None;
+        e.masks.push(m);
         e.params.insert("preset".into(), Param::new(ParamValue::Choice(2)));
         e.enabled = false;
         Ok(())
@@ -437,6 +440,28 @@ fn an_existing_auto_reframe_takes_the_path() {
     f.s.execute("edit.undo", json!({})).unwrap();
     let back = reframe(&f);
     assert!(!back.enabled && choice(&back, "framing").unwrap_or(0) == 0, "undo restores the effect as it was");
+}
+
+/// R3: a masked Auto Reframe zooms inside the layer without the cover, so the helper's crop is
+/// not what would be shown (the frame was left uncovered): refused before the helper is asked,
+/// nothing changed.
+#[test]
+fn a_masked_auto_reframe_is_refused() {
+    let mut f = vertical("rf-masked", moving);
+    f.s.execute("effects.apply", json!({"effect": "auto_reframe"})).unwrap();
+    let seq = f.s.state.active_sequence.unwrap();
+    f.s.edit("Mask", |pr, _| {
+        let it = &mut pr.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        let e = it.effects.iter_mut().find(|e| e.effect == "auto_reframe").unwrap();
+        e.masks.push(Mask::new("m", MaskPath::rect(0.0, 0.0, 64.0, 36.0)));
+        Ok(())
+    })
+    .unwrap();
+    let before = snapshot(&f.s);
+    let e = f.s.execute("ai.reframe", json!({"wait": true})).unwrap_err().to_string();
+    assert!(e.contains("mask"), "{e}");
+    assert!(f.helper.started().is_empty(), "refused before the helper is asked");
+    assert_eq!(snapshot(&f.s), before, "nothing changed");
 }
 
 #[test]
