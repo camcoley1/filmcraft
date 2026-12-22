@@ -1970,13 +1970,13 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
     None
 }
 
-/// Subclips of subclips followed before giving up (real projects nest one or two deep).
 /// Commands that replace the open project (they go through `Session::begin_document`).
 /// [`Session::execute`] does not apply finished background work (AI results, media copies, scene
 /// detection) before them: it belongs to the project they discard.
 pub(crate) const REPLACES_PROJECT: &[&str] =
     &["file.newProject", "file.newProjectFromTemplate", "file.openDemoProject", "file.open", "file.revert", "file.recover", "file.closeProject"];
 
+/// Subclips of subclips followed before giving up (real projects nest one or two deep).
 const MAX_SUBCLIP_CHAIN: usize = 16;
 
 #[cfg(test)]
