@@ -165,7 +165,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         label: "Generative Extend…",
         menu: &["Clip", "AI"],
         shortcut: None,
-        params: r#"{"clip":id?,"seconds":1..10=3,"side":"end"|"start"="end","prompt":str?,"model":str?,"resolution":"480p"|"720p"?,"confirm":bool=false (true: send the frame to the paid online service),"resume":str? (a request id: its result, no new charge),"wait":bool=false}"#,
+        params: r#"{"clip":id?,"seconds":1..10=3,"side":"end"|"start"="end","prompt":str?,"model":str?,"resolution":"480p"|"720p"?,"confirm":bool=false (true: send the frame to the paid online service),"resume":str? (a request id: its result without a new charge),"wait":bool=false}"#,
         enabled,
         run,
         journal: true,
