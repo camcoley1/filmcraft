@@ -178,7 +178,8 @@ pub fn auto_switch(words: &[SpeechWord], unknown: &[TimeRange], range: TimeRange
 }
 
 /// Join the through edits [`crate::multicam::record`] leaves between pieces of `source` on
-/// `tracks` with edit points in `range` (ends included) whose right piece nothing else is linked to.
+/// `tracks` with edit points in `range` (ends included) whose right piece nothing else is linked to,
+/// and on which no transition sits (as `record`, which keeps those).
 ///
 /// `record` joins a linked edit only when every linked partner joins too. A switch made without the
 /// audio (Audio Follows Video off, or `videoOnly`) splits the picture alone, and its right piece
@@ -204,7 +205,12 @@ pub fn heal_lone_pieces(seq: &mut Sequence, tracks: &[TrackId], source: ItemId, 
         .filter(|i| i.link.is_none_or(|l| group.get(&l).copied().unwrap_or(0) <= 1))
         .map(|i| i.id)
         .collect();
-    crate::through::join_through_edits_where(seq, |a, b| pieces.contains(&a) && lone.contains(&b))
+    // a transition on the edit stays, with its cut, as `record` keeps it (joining would delete it)
+    let transitioned: std::collections::HashSet<_> =
+        seq.all_tracks().flat_map(|t| t.transitions.iter()).flat_map(|t| [t.from.map(|a| (a, true)), t.to.map(|b| (b, false))]).flatten().collect();
+    crate::through::join_through_edits_where(seq, |a, b| {
+        pieces.contains(&a) && lone.contains(&b) && !transitioned.contains(&(a, true)) && !transitioned.contains(&(b, false))
+    })
 }
 
 /// Merge shots shorter than `min_shot` into the shot before (the first one into the next).

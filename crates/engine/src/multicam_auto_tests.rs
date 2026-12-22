@@ -207,6 +207,41 @@ fn a_rerun_covers_every_piece_and_matches_a_fresh_run() {
     assert_eq!(v1(&s), v1(&fresh));
 }
 
+/// R3: a re-run that shows one angle on both sides of a cut with a transition on it keeps the
+/// transition (and the cut), as a recorded pass does: healing lone pieces must not delete it.
+#[test]
+fn a_rerun_keeps_a_transition_on_a_cut_it_heals() {
+    let words = [(0.0, 0.8, 0), (1.0, 1.4, 1), (1.6, 3.9, 0)];
+    let (mut s, items, _, _) = mc_session("camera1");
+    set_transcript(&mut s, items[0], &words);
+    s.execute("multicam.autoSwitch", json!({"minShotSeconds": 0.3, "leadSeconds": LEAD})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let (from, to, at) = {
+        let q = s.active_sequence().unwrap();
+        let its = &q.video_tracks[0].items;
+        assert!(its.len() >= 3, "{:?}", v1(&s));
+        (its[0].id, its[1].id, its[1].start)
+    };
+    {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+        q.video_tracks[0].transitions.push(filmcraft_project::Transition {
+            id: filmcraft_project::TransitionId(9999),
+            effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+            start: at - Tick(TICKS_PER_SECOND / 24),
+            duration: Tick(TICKS_PER_SECOND / 12),
+            from: Some(from),
+            to: Some(to),
+            align: Default::default(),
+            reverse: false,
+        });
+    }
+    s.set_playhead(Tick::ZERO);
+    s.execute("multicam.autoSwitch", json!({"minShotSeconds": 2.0, "leadSeconds": LEAD})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert!(q.video_tracks[0].transitions.iter().any(|t| t.id == filmcraft_project::TransitionId(9999)), "the transition on the cut was deleted: {:?}", v1(&s));
+    assert!(q.video_tracks[0].items.iter().any(|i| i.start == at), "the cut under the transition stays");
+}
+
 #[test]
 fn explicit_targets_are_never_replaced_by_another_clip() {
     let (mut s, items, _, _) = mc_session("switch");
