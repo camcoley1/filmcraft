@@ -1,0 +1,97 @@
+name: Mac trial
+
+# Checks what a free GitHub Mac can do for this fork: tests that need macOS, the graphics
+# device, and starting the app for a screenshot. Read-only, no secrets.
+on:
+  push:
+    branches: ["mac-ci/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_TEST_STRIP: symbols
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: 1
+  RUSTUP_TOOLCHAIN: 1.95.0
+  CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+  CRAFT_FONTS_REQUIRED: "1"
+
+jobs:
+  tests:
+    name: tests (${{ matrix.name }})
+    runs-on: macos-15
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: graphics-media
+            packages: -p filmcraft-platform -p filmcraft-gpu -p filmcraft-media -p filmcraft-text
+          - name: engine-ai
+            packages: -p filmcraft-engine --features filmcraft-engine/sidecar
+          - name: interface-ai
+            packages: -p filmcraft-ui-egui --features filmcraft-ui-egui/sidecar
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
+          persist-credentials: false
+      - name: Machine
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          df -h /
+          system_profiler SPDisplaysDataType || true
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Tests
+        run: cargo nextest run ${{ matrix.packages }} --locked --lib --bins --tests --no-fail-fast
+      - name: Disk after
+        if: always()
+        run: df -h /
+
+  app:
+    name: build and start the app
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
+          persist-credentials: false
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Build with the AI features
+        run: cargo build -p filmcraft --features sidecar --locked
+      - name: Start it and take a screenshot
+        run: |
+          mkdir -p shots
+          ./target/debug/filmcraft >shots/app.log 2>&1 &
+          pid=$!
+          sleep 60
+          screencapture -x shots/filmcraft.png || echo "screenshot failed"
+          if kill -0 "$pid" 2>/dev/null; then echo "app still running after 60 s"; kill "$pid"; else echo "app stopped early"; tail -50 shots/app.log; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: filmcraft-mac-screenshot
+          path: shots
+          retention-days: 14
