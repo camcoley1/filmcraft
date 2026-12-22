@@ -696,6 +696,11 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 pt("offset", "Reframe Offset", 0.0, 0.0),
                 fs("zoom", "Reframe Zoom", 100.0, (100.0, 400.0), (100.0, 200.0), "%", 1),
                 ch("aspect", "Target Aspect", &["Sequence", "Vertical 9:16", "Square 1:1", "Vertical 4:5", "Horizontal 16:9"], 0),
+                // Follow Path skips the tracking: the window is centred on Framing Path (source
+                // pixels, keyframed) at Reframe Zoom, without Reframe Offset (`ai.reframe` writes
+                // it). A saved instance without the field tracks, as before.
+                ch("framing", "Framing", &["Track Subject", "Follow Path"], 0),
+                pt("path", "Framing Path", f64::NAN, f64::NAN),
             ],
         ),
         video(

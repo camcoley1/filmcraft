@@ -32,15 +32,20 @@ impl Driver {
 }
 
 #[test]
-fn connect_ai_helper_is_the_only_ai_menu_entry_and_never_blocks() {
+fn the_ai_menu_holds_connect_and_the_ported_features_and_never_blocks() {
     let silent = FakeHelper::start(Script { malformed: Malformed::Silent, ..Default::default() }).unwrap();
     let mut d = Driver::new(silent.port());
     let menus = d.ok("ui.menu.list", json!({}));
     let ai: Vec<&Value> = menus.as_array().unwrap().iter().filter(|m| m["id"].as_str().is_some_and(|id| id.starts_with("ai."))).collect();
-    assert_eq!(ai.len(), 1, "{ai:?}");
+    assert_eq!(ai.len(), 2, "{ai:?}");
     assert_eq!(ai[0]["id"], "ai.connect");
     assert_eq!(ai[0]["path"], json!(["Clip", "AI"]));
     assert_eq!(ai[0]["label"], "Connect AI Helper");
+    // a ported feature sits in the same menu, disabled with the reason while no helper answers
+    assert_eq!(ai[1]["id"], "ai.reframe");
+    assert_eq!(ai[1]["path"], json!(["Clip", "AI"]));
+    assert_eq!(ai[1]["label"], "Auto Reframe (Tracked)…");
+    assert_eq!(ai[1]["enabled"], false, "{:?}", ai[1]);
     // a helper that never answers: the menu command returns at once and the handshake runs on
     // a worker, so the window keeps drawing
     let t0 = Instant::now();

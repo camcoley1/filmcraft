@@ -4,10 +4,11 @@
 //! |---|---|---|
 //! | `ai.status` | (none) | probes the helper; `{connected, probing, port, version, protocol, features, reason}` |
 //! | `ai.connect {port=9877}` | Clip ▸ AI | connects to the helper on another port |
+//! | `ai.reframe` | Clip ▸ AI | M6a: [`reframe`] |
 //! | `ai.echo` | (none) | the protocol test kind |
 //!
-//! This is the connection only: no AI feature is ported yet. A job kind the engine cannot apply is
-//! refused before the helper is asked ([`apply`] knows `echo` only).
+//! Features ported so far: reframe. A job kind the engine cannot apply is refused before the
+//! helper is asked ([`apply`] knows `echo` and `reframe` only).
 //!
 //! Every `ai.*` job command is disabled with a reason while no compatible helper is connected
 //! ([`NOT_CONNECTED`], a protocol mismatch, a helper without the feature). `enabled()` only reads
@@ -66,10 +67,10 @@ pub(crate) const NOT_CONNECTED: &str = "AI helper not running (start craft-ai: c
 /// The job kinds whose results this build can apply. A helper may offer more; they are refused
 /// here before the helper is asked.
 #[cfg(not(test))]
-pub const APPLIED_KINDS: &[&str] = &["echo"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "reframe"];
 /// The test build also applies `testFrames`, the shared code's test kind (`ai_media_tests.rs`).
 #[cfg(test)]
-pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "reframe", "testFrames"];
 
 /// Job folders changed (or heartbeat-touched) within this are never pruned: a job of another
 /// window or another FilmCraft.
@@ -311,6 +312,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: connect,
             journal: false,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.reframe",
+            label: "Auto Reframe (Tracked)…",
+            menu: &["Clip", "AI"],
+            shortcut: None,
+            params: reframe::PARAMS,
+            enabled: reframe::enabled,
+            run: reframe::run,
+            journal: true,
             named: NamedKeys::NONE,
         },
         CommandSpec {
@@ -1318,11 +1330,12 @@ pub fn apply_atomic(s: &mut Session, label: &str, steps: Vec<Step>) -> Result<()
     })
 }
 
-/// Apply a result. Only the protocol test kind is known; anything else (a job a later build
+/// Apply a result. Only the protocol test kind and the ported features are known; anything else (a job a later build
 /// started, or a kind this build refused to start) is refused, with nothing changed.
 fn apply(s: &mut Session, pj: &PendingAi, result: &JobResult, files: &[PathBuf]) -> Result<()> {
     match pj.kind {
         "echo" => apply_echo(s, &pj.fingerprint, result, files),
+        "reframe" => reframe::apply(s, pj, files),
         #[cfg(test)]
         "testFrames" => media_tests::apply_test_frames(s, pj, files),
         k => Err(EngineError::Other(format!("results of `{k}` jobs cannot be applied by this build"))),
@@ -1393,6 +1406,8 @@ fn apply_echo(s: &mut Session, fp: &Fingerprint, result: &JobResult, files: &[Pa
 
 #[path = "ai_audio.rs"]
 pub mod audio;
+#[path = "ai_reframe.rs"]
+pub mod reframe;
 #[path = "ai_video.rs"]
 pub mod video;
 

@@ -133,13 +133,13 @@ fn no_helper_disables_the_echo_job_with_a_reason() {
 /// The connection only: Connect AI Helper is the one menu entry (Clip ▸ AI), and no feature
 /// command exists until its own port step lands.
 #[test]
-fn connect_is_the_only_ai_menu_entry() {
+fn the_ai_menu_entries_are_connect_and_the_ported_features() {
     let ai: Vec<_> = crate::command_specs().iter().filter(|c| c.id.starts_with("ai.")).collect();
     let mut ids: Vec<&str> = ai.iter().map(|c| c.id).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["ai.connect", "ai.echo", "ai.status"]);
+    assert_eq!(ids, ["ai.connect", "ai.echo", "ai.reframe", "ai.status"]);
     let in_menus: Vec<_> = ai.iter().filter(|c| !c.menu.is_empty()).map(|c| (c.id, c.menu)).collect();
-    assert_eq!(in_menus, [("ai.connect", &["Clip", "AI"][..])]);
+    assert_eq!(in_menus, [("ai.connect", &["Clip", "AI"][..]), ("ai.reframe", &["Clip", "AI"][..])]);
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn unsupported_kinds_are_refused_before_the_helper_is_asked() {
     let mut f = fixture("unsupported", Script { features: vec!["echo".into(), "reframe".into(), "stems".into()], ..Default::default() });
     let before = snapshot(&f.s);
     let clips = [f.clip];
-    for kind in ["reframe", "stems", "search"] {
+    for kind in ["stems", "search"] {
         let spec = super::JobSpec { kind, label: "x", clips: &clips, params: json!({}), context: Value::Null, timeout: None, ..Default::default() };
         let e = super::start_job(&mut f.s, spec, true).unwrap_err().to_string();
         assert!(e.contains("not supported"), "{kind}: {e}");
@@ -270,7 +270,7 @@ fn unsupported_kinds_are_refused_before_the_helper_is_asked() {
         assert!(t0.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(5));
     }
-    f.s.ai.jobs.iter_mut().for_each(|j| j.kind = "reframe");
+    f.s.ai.jobs.iter_mut().for_each(|j| j.kind = "stems");
     let before = snapshot(&f.s);
     finish(&mut f.s, id);
     assert!(
