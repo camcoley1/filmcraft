@@ -8,7 +8,7 @@
 use craft::ui::contract::Props as _;
 use craft::ui::list::{LeadColumn, ListRow, ThumbAspect, ThumbSize};
 use egui::{Rect, pos2};
-use filmcraft_engine::ai::search::{SearchResults, results};
+use filmcraft_engine::ai::search::{SearchResults, last_index, results};
 use filmcraft_project::ItemId;
 use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time};
 use serde_json::{Value, json};
@@ -25,8 +25,9 @@ const THUMB_WIDTH: u32 = 128;
 /// What the tab last asked `ai.search`, so each query is sent once per project.
 #[derive(Default)]
 pub(super) struct Visual {
-    /// The project generation and the trimmed query of the last search sent.
-    sent: Option<(u64, String)>,
+    /// The project generation, the trimmed query and the last finished indexing (its summary) of
+    /// the last search sent: an index that finished since then is searched again.
+    sent: Option<(u64, String, Option<String>)>,
     /// Why the last search could not start, for that generation and query.
     refused: Option<String>,
 }
@@ -52,7 +53,8 @@ fn answer<'a>(app: &'a FilmcraftApp, query: &str) -> Option<&'a SearchResults> {
     results(&app.session).filter(|r| !query.is_empty() && r.query == query)
 }
 
-/// Ask for the picture hits of `query`, once per query and project, when the helper can search.
+/// Ask for the picture hits of `query`, once per query, project and finished indexing, when the
+/// helper can search.
 /// Call it once the typed query has settled (the spoken-word search's own wait), so a search is not
 /// sent for every key.
 pub(super) fn send(app: &mut FilmcraftApp, query: &str) {
@@ -60,7 +62,9 @@ pub(super) fn send(app: &mut FilmcraftApp, query: &str) {
     if query.is_empty() || query.chars().count() > MAX_QUERY_CHARS {
         return;
     }
-    let key = (app.session.project_generation, query.to_owned());
+    // an indexing job that finished since the last search changes the answer (a project that had no
+    // index has one now): the same query is asked again
+    let key = (app.session.project_generation, query.to_owned(), last_index(&app.session).map(Value::to_string));
     if app.media_search.visual.sent.as_ref() == Some(&key) || !available(app) {
         return;
     }
@@ -86,7 +90,7 @@ pub(super) fn status(app: &FilmcraftApp, query: &str) -> Vec<String> {
         return vec![tlf!("Pictures are searched for queries of at most {count} characters.", count = MAX_QUERY_CHARS)];
     }
     let visual = &app.media_search.visual;
-    let current = visual.sent.as_ref().is_some_and(|(g, q)| *g == app.session.project_generation && q == trimmed);
+    let current = visual.sent.as_ref().is_some_and(|(g, q, _)| *g == app.session.project_generation && q == trimmed);
     if let Some(error) = visual.refused.as_ref().filter(|_| current) {
         return vec![tlf!("Pictures were not searched: {error}", error)];
     }

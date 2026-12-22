@@ -213,6 +213,24 @@ fn a_project_without_an_index_says_why_pictures_were_not_searched() {
 }
 
 #[test]
+fn an_index_made_after_the_query_is_searched_without_typing_it_again() {
+    // R4: the query was sent once per project, so after "no search index yet" the tab kept saying
+    // so when the index was then made, until the query was typed again
+    let f = fixture("index-later", &["searchIndex", "search"]);
+    let mut d = Driver::search_tab(f.s);
+    d.query("ocean");
+    d.wait_until("the note that there is no index", |d| d.announced("Pictures were not searched"));
+    assert!(d.ids("text.search.visual.").is_empty());
+    d.app().session.execute("ai.indexProject", json!({"wait": true})).unwrap();
+    d.wait_until("the picture results of the new index", |d| d.ids("text.search.visual.").len() == 2);
+    assert!(!d.announced("Pictures were not searched"), "the old note is gone");
+    let searches = f.helper.started().into_iter().filter(|j| j.kind == "search").count();
+    assert_eq!(searches, 1, "asked once more, after the index was made");
+    d.frames(10);
+    assert_eq!(f.helper.started().into_iter().filter(|j| j.kind == "search").count(), 1, "and not again on every frame");
+}
+
+#[test]
 fn a_query_the_spoken_word_search_refuses_lists_no_pictures_either() {
     let mut f = fixture("refused", &["searchIndex", "search"]);
     f.s.execute("ai.indexProject", json!({"wait": true})).unwrap();
