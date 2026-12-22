@@ -85,6 +85,8 @@ sys-locale = "0.3.2"
 
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
+# paid-service AI requests in tests go only to the scripted fake helper (`fake-service`)
+filmcraft-engine = { workspace = true, features = ["fake-service"] }
 # the scripted AI helper for the `sidecar` feature's tests
 filmcraft-sidecar = { workspace = true, features = ["fake"] }
 craft-asr = { workspace = true }

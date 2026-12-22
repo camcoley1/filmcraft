@@ -23,7 +23,7 @@ pub const LONG_COMMANDS: &[&str] = &["file.exportMedia"];
 /// called with `wait: true`: run as a job instead, so neither the app's UI thread nor the session
 /// lock is held for the whole job. The AI jobs come with the engine's `sidecar` feature.
 #[cfg(feature = "sidecar")]
-pub const LONG_COMMANDS: &[&str] = &["file.exportMedia", "ai.echo"];
+pub const LONG_COMMANDS: &[&str] = &["file.exportMedia", "ai.echo", "ai.generativeExtend"];
 
 /// The error of a long call that failed (exports keep their established wording).
 pub fn failed(id: &str, e: &str) -> String {

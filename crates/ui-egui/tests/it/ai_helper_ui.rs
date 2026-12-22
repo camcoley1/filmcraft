@@ -1,5 +1,5 @@
 //! The AI helper connection in the window (feature `sidecar`, ADR 0003): Clip ▸ AI ▸ Connect AI
-//! Helper is the one AI menu entry, and with the desktop app's background mode a silent helper
+//! Helper and the ported features are the AI menu entries, and with the desktop app's background mode a silent helper
 //! never holds the UI thread.
 
 use std::sync::mpsc::channel;
@@ -32,15 +32,17 @@ impl Driver {
 }
 
 #[test]
-fn connect_ai_helper_is_the_only_ai_menu_entry_and_never_blocks() {
+fn connect_ai_helper_and_the_ported_features_are_the_ai_menu_entries_and_never_block() {
     let silent = FakeHelper::start(Script { malformed: Malformed::Silent, ..Default::default() }).unwrap();
     let mut d = Driver::new(silent.port());
     let menus = d.ok("ui.menu.list", json!({}));
     let ai: Vec<&Value> = menus.as_array().unwrap().iter().filter(|m| m["id"].as_str().is_some_and(|id| id.starts_with("ai."))).collect();
-    assert_eq!(ai.len(), 1, "{ai:?}");
+    // Connect AI Helper, then the ported features (Generative Extend), all in Clip ▸ AI
+    assert_eq!(ai.len(), 2, "{ai:?}");
     assert_eq!(ai[0]["id"], "ai.connect");
-    assert_eq!(ai[0]["path"], json!(["Clip", "AI"]));
     assert_eq!(ai[0]["label"], "Connect AI Helper");
+    assert_eq!(ai[1]["id"], "ai.generativeExtend");
+    assert!(ai.iter().all(|m| m["path"] == json!(["Clip", "AI"])), "{ai:?}");
     // a helper that never answers: the menu command returns at once and the handshake runs on
     // a worker, so the window keeps drawing
     let t0 = Instant::now();

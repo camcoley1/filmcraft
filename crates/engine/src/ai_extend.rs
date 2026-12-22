@@ -445,7 +445,12 @@ struct Checked {
 /// The finisher, on the job's thread: the result must be a video FilmCraft opens, with a picture,
 /// a length and a first frame that decodes. Anything else fails the job (nothing is imported and
 /// the published files go).
-fn check_video(files: &[PathBuf], _: &Value, services: &dyn crate::Services, stop: &dyn Fn() -> bool) -> std::result::Result<Box<dyn std::any::Any + Send>, String> {
+fn check_video(
+    files: &[PathBuf],
+    _: &Value,
+    services: &dyn crate::Services,
+    stop: &dyn Fn() -> bool,
+) -> std::result::Result<Box<dyn std::any::Any + Send>, String> {
     let video = video_file(files).ok_or("the helper's result has no video")?;
     let dir = video.parent().ok_or("the helper's result has no folder")?;
     // regular, inside the result folder, within the size limit
@@ -507,7 +512,12 @@ pub(crate) fn apply(s: &mut Session, pj: &PendingAi, _result: &JobResult, files:
     let video = video_file(files).ok_or_else(|| EngineError::Other("the helper's result has no video".into()))?.clone();
     // checked again (a file swapped after the job's check is refused)
     filmcraft_sidecar::open_result(&video, &pj.result_dir(), MAX_VIDEO_BYTES).map_err(|e| EngineError::Other(e.to_string()))?;
-    let checked = pj.prepared.as_ref().and_then(|p| p.downcast_ref::<Checked>()).map(|c| c.duration).ok_or_else(|| EngineError::Other("the result was not checked on the job's thread".into()))?;
+    let checked = pj
+        .prepared
+        .as_ref()
+        .and_then(|p| p.downcast_ref::<Checked>())
+        .map(|c| c.duration)
+        .ok_or_else(|| EngineError::Other("the result was not checked on the job's thread".into()))?;
     let clip = pj.fingerprint.clips.first().map(|c| c.clip).ok_or_else(|| EngineError::Other("no target clip".into()))?;
     let ctx = &pj.context;
     let seconds = ctx.get("seconds").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(3.0).clamp(1.0, 10.0);
