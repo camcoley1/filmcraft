@@ -368,6 +368,11 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(r) = resume {
         params["resume"] = json!(r);
     }
+    // a second request for a clip whose request still runs would be paid for and then dropped
+    // (the first result changes the clip): one at a time per clip
+    if s.ai.jobs.iter().any(|pj| pj.kind == KIND && pj.fingerprint.generation == s.project_generation && pj.fingerprint.clips.iter().any(|c| c.clip == clip)) {
+        return Err(bad(CMD, "a Generative Extend request for this clip is still running; wait for it or cancel it in the Jobs list"));
+    }
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let (track, it) = q.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
     // the result could not be placed: refuse before paying

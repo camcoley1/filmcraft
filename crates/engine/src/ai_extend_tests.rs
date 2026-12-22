@@ -625,6 +625,35 @@ fn a_cancel_while_the_helper_works_changes_nothing_and_tells_the_helper() {
 }
 
 #[test]
+fn a_second_request_for_a_clip_still_being_extended_is_refused_before_it_is_paid() {
+    // R4: "Don't ask again" plus a second menu click (or an agent repeating `wait: false`) sent a
+    // second paid request whose result was then dropped, because the first one changed the clip
+    let mut f = fixture("ext-twice", (160, 90), FrameRate::FPS_24, 100_000);
+    let id = f.s.execute("ai.generativeExtend", json!({"confirm": true})).unwrap()["job"].as_u64().unwrap();
+    let t0 = std::time::Instant::now();
+    while f.helper.started().is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let e = f.s.execute("ai.generativeExtend", json!({"confirm": true})).unwrap_err().to_string();
+    assert!(e.contains("still running"), "{e}");
+    assert!(f.s.execute("ai.generativeExtend", json!({"resume": "4f1c2b8e-0d7a"})).is_err(), "a resume for the same clip waits too");
+    assert_eq!(f.helper.started().len(), 1, "one request was sent");
+    f.s.execute("jobs.cancel", json!({"job": id})).unwrap();
+    finish(&mut f.s, id);
+    // after the first one ended, the clip can be extended again
+    f.s.state.selection = vec![f.clip];
+    let id = f.s.execute("ai.generativeExtend", json!({"confirm": true})).unwrap()["job"].as_u64().unwrap();
+    let t0 = std::time::Instant::now();
+    while f.helper.started().len() < 2 {
+        assert!(t0.elapsed() < Duration::from_secs(20), "the second request never reached the helper");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    f.s.execute("jobs.cancel", json!({"job": id})).unwrap();
+    finish(&mut f.s, id);
+}
+
+#[test]
 fn a_cancel_while_the_frame_is_made_never_asks_the_helper() {
     let mut f = fixture("ext-cancel-prep", (160, 90), FrameRate::FPS_24, 1);
     let started = hold(&f.s);
