@@ -687,6 +687,58 @@ async fn mcp_indexes_in_the_background_and_finds_the_items() {
     assert_eq!(helper.started().iter().map(|q| q.kind.as_str()).collect::<Vec<_>>(), ["searchIndex", "search"]);
 }
 
+/// Headless MCP: Generative Extend (a paid online service, here only the scripted fake) sends
+/// nothing without `confirm: true` and says what it would cost; with it, `wait: true` runs as a
+/// polled job and returns with the generated video placed after the clip. Skips without ffmpeg
+/// (it makes the fake's video).
+#[cfg(feature = "sidecar")]
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_generative_extend_asks_first_then_runs_as_a_polled_job() {
+    use filmcraft_sidecar::fake::{FakeHelper, ResultMode, Script};
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("generated.mp4");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x36:rate=24:duration=2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-y"])
+        .arg(&video)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: no ffmpeg to make the fake helper's video");
+        return;
+    }
+    let helper = FakeHelper::start(Script {
+        features: vec!["generativeExtend".into()],
+        steps: 2,
+        result: ResultMode::Copy { name: "extended.mp4".into(), from: video },
+        ..Default::default()
+    })
+    .unwrap();
+    let mut s = demo();
+    s.ai.cache_root = Some(dir.path().join("cache"));
+    s.ai.media_root = Some(dir.path().join("media"));
+    s.ai.token = Some("test".into());
+    s.ai.limits.poll_interval = std::time::Duration::from_millis(5);
+    s.execute("ai.connect", json!({"port": helper.port()})).unwrap();
+    filmcraft_engine::ai::extend::use_fake_service(&mut s, helper.port()).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.state.selection = vec![clip];
+    let mut c = Client::start(s);
+    c.init().await;
+    let call = async {
+        let asked = c.call(1, "command_run", json!({"id": "ai.generativeExtend", "params": {"wait": true, "seconds": 1}})).await;
+        let ran = c.call(2, "command_run", json!({"id": "ai.generativeExtend", "params": {"wait": true, "seconds": 1, "confirm": true}})).await;
+        let m = c.call(3, "command_run", json!({"id": "sequence.inspect", "params": {}})).await;
+        (asked, ran, m)
+    };
+    let (asked, ran, m) = tokio::time::timeout(std::time::Duration::from_secs(60), call).await.expect("ai.generativeExtend with wait never returned");
+    assert_eq!(asked["result"]["isError"], true, "{asked}");
+    let why = asked["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(why.contains("confirm: true") && why.contains("USD"), "the refusal says how to go ahead and what it costs: {why}");
+    assert_eq!(ran["result"]["isError"], false, "{ran}");
+    assert_eq!(helper.started().len(), 1, "only the confirmed request was sent");
+    let seq = m["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(seq.contains("(extended)"), "the generated video was placed: {seq}");
+}
+
 /// The headless session behind `m`, for tests that wait on a background job without running a
 /// command (a command would apply the job's result).
 fn headless_session(m: &FilmcraftMcp) -> Arc<Mutex<Session>> {

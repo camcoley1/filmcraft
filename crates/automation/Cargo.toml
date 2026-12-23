@@ -32,6 +32,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"
 
 [dev-dependencies]
+# paid-service AI requests in tests go only to the scripted fake helper (`fake-service`)
+filmcraft-engine = { workspace = true, features = ["fake-service"] }
 # a recogniser for the transcription tests (no model download)
 craft-asr = { workspace = true }
 # the scripted AI helper for the `sidecar` feature's tests

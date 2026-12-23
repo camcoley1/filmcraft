@@ -33,6 +33,9 @@ fn meta(command: &str) -> Option<(&'static str, &'static str)> {
         "clip.fieldOptions" => (tl!("Field Options"), "fieldOptions"),
         "clip.speedDuration" => (tl!("Clip Speed / Duration"), "speedDuration"),
         "clip.rename" => (tl!("Rename"), "rename"),
+        // Clip ▸ AI: a paid online service, so the dialog is its confirmation
+        #[cfg(feature = "sidecar")]
+        "ai.generativeExtend" => (tl!("Generative Extend"), "generativeExtend"),
         _ => return None,
     })
 }
@@ -80,6 +83,12 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     if id == "file.saveAll" && app.session.path.is_none() {
         return Some(app.file_dialog(ctx, "file.save", params));
     }
+    // "Don't ask again for this project", chosen in this dialog on this computer (never read from
+    // the project file): the command runs straight away
+    #[cfg(feature = "sidecar")]
+    if id == "ai.generativeExtend" && filmcraft_engine::ai::extend::no_confirm(&app.session) {
+        return None;
+    }
     meta(id)?;
     if id == "clip.rename" && rename_target(app).is_none() {
         let e = tl!("Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename").to_string();
@@ -114,7 +123,11 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         let typed_in = matches!(form_command.as_str(), "clip.nest" | "clip.rename");
         let refused = fields.text(DURATION_ERROR).is_some_and(|text| !text.is_empty());
         let dialog = ParamDialog::command(key, title, params_for(&form_command, &form_info, fields));
-        let dialog = if form_command == attributes_dialog::PASTE { dialog.ok_label(tl!("Paste").into()) } else { dialog };
+        let dialog = match form_command.as_str() {
+            attributes_dialog::PASTE => dialog.ok_label(tl!("Paste").into()),
+            "ai.generativeExtend" => dialog.ok_label(tl!("Generate").into()),
+            _ => dialog,
+        };
         dialog.ok_enabled(!refused).values(Bind::bound(fields)).opens_on_field(typed_in).shaped(command_forms::width(command_forms::CLIP_DIALOG))
     });
     Some(command_forms::open(app, ctx, form, Box::new(Owner { command, info })))
@@ -201,6 +214,11 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             (json!({"enabled": enabled, "holdOn": "in", "timecode": tc, "holdFilters": hold_filters}), Value::Null)
         }
         "clip.fieldOptions" => (json!({"reverseFieldDominance": false, "processing": "none"}), Value::Null),
+        #[cfg(feature = "sidecar")]
+        "ai.generativeExtend" => (
+            json!({"seconds": 3.0, "side": "end", "prompt": "", "dontAskAgain": false}),
+            json!({"clip": filmcraft_engine::ai::extend::target_name(s).unwrap_or_default()}),
+        ),
         "clip.speedDuration" => {
             // the first selected clip's current speed; its duration at that speed for the readout
             let q = s.active_sequence();
@@ -453,6 +471,8 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
                 choices([("none", tl!("None")), ("alwaysDeinterlace", tl!("Always Deinterlace")), ("flickerRemoval", tl!("Flicker Removal"))]),
             ));
         }
+        #[cfg(feature = "sidecar")]
+        "ai.generativeExtend" => generative_extend_rows(&mut p, info, fields),
         "clip.speedDuration" => {
             p.push(Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent));
             p.push(text_row("duration", tl!("Duration:")));
@@ -537,6 +557,14 @@ impl FormOwner for Owner {
         let params = finish(&self.command, &value, &self.info);
         match app.session.execute(&self.command, params.clone()) {
             Ok(_) => {
+                // "Don't ask again for this project": a preference of this computer, set only here
+                #[cfg(feature = "sidecar")]
+                if self.command == "ai.generativeExtend"
+                    && result.fields.bool("dontAskAgain") == Some(true)
+                    && let Err(e) = filmcraft_engine::ai::extend::remember_no_confirm(&mut app.session)
+                {
+                    app.ui.status = tlf!("Could not keep \"Don't ask again\": {error}", error = e.to_string()).to_string();
+                }
                 result.remember(ctx);
                 if self.command == attributes_dialog::PASTE
                     && attributes_dialog::keeps_choice(&result.fields)
@@ -549,6 +577,32 @@ impl FormOwner for Owner {
             Err(e) => Accepted::Refused(e.to_string()),
         }
     }
+}
+
+/// Generative Extend's confirmation: what is sent, to whom and the estimated cost (following the
+/// length as it is edited), the length, the side, the prompt and "Don't ask again for this
+/// project"; OK is Generate.
+#[cfg(feature = "sidecar")]
+fn generative_extend_rows(p: &mut Vec<Param>, info: &Value, fields: &DialogFields) {
+    use filmcraft_engine::ai::extend;
+    let q = extend::quote(fields.text("model"), fields.number("seconds").unwrap_or(3.0));
+    let (clip, model) = (info["clip"].as_str().unwrap_or_default().to_owned(), q.name.clone());
+    p.push(
+        Param::content_line(
+            "sent",
+            tlf!(
+                "FilmCraft sends one frame of the clip “{clip}” and the prompt through the AI helper to its online video service, which makes the new video with {model}.",
+                clip = clip,
+                model = model
+            ),
+        )
+        .full_width(),
+    );
+    p.push(Param::content_line("cost", tlf!("Estimated cost: {cost}, billed to your account with that service.", cost = extend::cost_text(&q))).full_width());
+    p.push(Param::number("seconds", tl!("Seconds:"), 3.0, 1.0, 1).bounds(Some(1.0), Some(10.0)).unit(UnitKind::Seconds));
+    p.push(radio("side", tl!("Side:"), choices([("end", tl!("After the clip")), ("start", tl!("Before the clip"))])));
+    p.push(text_row("prompt", tl!("Prompt (optional):")));
+    p.push(bool_row("dontAskAgain", tl!("Don't ask again for this project")));
 }
 
 /// The parameters sent on OK (dialog-only fields dropped or converted).
@@ -599,6 +653,16 @@ fn finish(command: &str, fields: &Value, info: &Value) -> Value {
         }
         "file.newOfflineFile" if p["name"].as_str().is_some_and(str::is_empty) => {
             p.as_object_mut().map(|m| m.remove("name"));
+        }
+        // Generate is the confirmation; "Don't ask again" is the dialog's own choice (not a parameter)
+        "ai.generativeExtend" => {
+            if let Some(m) = p.as_object_mut() {
+                m.insert("confirm".into(), json!(true));
+                m.remove("dontAskAgain");
+                if m.get("prompt").and_then(Value::as_str).is_some_and(|t| t.trim().is_empty()) {
+                    m.remove("prompt");
+                }
+            }
         }
         "clip.modifyTimecode" if p["reset"].as_bool() == Some(true) => {
             p.as_object_mut().map(|m| m.remove("timecode"));

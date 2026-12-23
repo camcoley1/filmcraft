@@ -34,6 +34,7 @@ pub const LONG_COMMANDS: &[&str] = &[
     "ai.interpolate",
     "ai.reframe",
     "ai.indexProject",
+    "ai.generativeExtend",
 ];
 
 /// The error of a long call that failed (exports keep their established wording).

@@ -145,6 +145,7 @@ fn the_ai_menu_entries_are_the_ported_ones() {
             "ai.connect",
             "ai.echo",
             "ai.enhanceSpeech",
+            "ai.generativeExtend",
             "ai.indexProject",
             "ai.interpolate",
             "ai.musicFit",
@@ -169,6 +170,7 @@ fn the_ai_menu_entries_are_the_ported_ones() {
             ("ai.upscale", &["Clip", "AI"][..]),
             ("ai.interpolate", &["Clip", "AI"][..]),
             ("ai.reframe", &["Clip", "AI"][..]),
+            ("ai.generativeExtend", &["Clip", "AI"][..]),
         ]
     );
     // the helper's own limit stays in the label: the upscale is a classical scaler

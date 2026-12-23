@@ -12,6 +12,7 @@
 //! | `ai.reframe` | Clip ▸ AI | M6a: [`reframe`] |
 //! | `ai.echo` | (none) | the protocol test kind |
 //! | `ai.indexProject` `ai.search` `ai.searchResults` `ai.openSearchResult` | (none) | M6e visual search, project-wide, nothing applied to the project: [`search`] |
+//! | `ai.generativeExtend` | Clip ▸ AI | Generative Extend ([`extend`]) |
 //!
 //! A job kind the engine cannot apply is refused before the helper is asked ([`APPLIED_KINDS`],
 //! [`apply`]).
@@ -73,10 +74,10 @@ pub(crate) const NOT_CONNECTED: &str = "AI helper not running (start craft-ai: c
 /// The job kinds whose results this build can apply. A helper may offer more; they are refused
 /// here before the helper is asked.
 #[cfg(not(test))]
-pub const APPLIED_KINDS: &[&str] = &["echo", "enhance", "beats", "stems", "upscale", "interpolate", "reframe"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "enhance", "beats", "stems", "upscale", "interpolate", "reframe", extend::KIND];
 /// The test build also applies `testFrames`, the shared code's test kind (`ai_media_tests.rs`).
 #[cfg(test)]
-pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "enhance", "beats", "stems", "upscale", "interpolate", "reframe"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "enhance", "beats", "stems", "upscale", "interpolate", "reframe", extend::KIND];
 
 /// Job folders changed (or heartbeat-touched) within this are never pruned: a job of another
 /// window or another FilmCraft.
@@ -124,6 +125,9 @@ pub struct AiState {
     pub last_probe: Option<web_time::Instant>,
     /// Visual search jobs and answers ([`search`]).
     pub search: search::State,
+    /// Test builds only: the port of the scripted fake helper that paid-service requests may go to
+    /// (`extend::use_fake_service`); never in the project or the preferences.
+    pub(crate) fake_service: Option<u16>,
 }
 
 /// How often a background host asks the helper again.
@@ -145,6 +149,7 @@ impl Default for AiState {
             token: None,
             last_probe: None,
             search: search::State::default(),
+            fake_service: None,
         }
     }
 }
@@ -300,7 +305,7 @@ pub(crate) fn helper_ready(s: &Session, feature: &str) -> std::result::Result<()
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
-    vec![
+    let mut v = vec![
         CommandSpec {
             id: "ai.status",
             label: "AI Helper Status",
@@ -415,7 +420,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             journal: true,
             named: NamedKeys::NONE,
         },
-    ]
+    ];
+    v.extend(extend::commands());
+    v
 }
 
 // ---------- connection ----------
@@ -1441,6 +1448,7 @@ fn apply(s: &mut Session, pj: &PendingAi, result: &JobResult, files: &[PathBuf])
         "upscale" => upscale::apply(s, pj, files),
         "interpolate" => interpolate::apply(s, pj, files),
         "reframe" => reframe::apply(s, pj, files),
+        extend::KIND => extend::apply(s, pj, result, files),
         #[cfg(test)]
         "testFrames" => media_tests::apply_test_frames(s, pj, files),
         k => Err(EngineError::Other(format!("results of `{k}` jobs cannot be applied by this build"))),
@@ -1515,6 +1523,8 @@ pub mod audio;
 pub mod beats;
 #[path = "ai_enhance.rs"]
 pub mod enhance;
+#[path = "ai_extend.rs"]
+pub mod extend;
 #[path = "ai_interpolate.rs"]
 pub mod interpolate;
 #[path = "ai_reframe.rs"]

@@ -19,6 +19,10 @@ speech-download = ["craft-asr/download"]
 neural-voices = ["filmcraft-tts/kokoro", "filmcraft-tts/download", "speech-download"]
 # The connection to the optional local AI helper (`ai.*` commands, ADR 0003). Off by default.
 sidecar = ["dep:filmcraft-sidecar"]
+# Test builds only (the UI and automation tests turn it on as a dev-dependency feature): paid-service
+# requests (Generative Extend) go only to the scripted fake helper named by
+# `ai::extend::use_fake_service`, and are refused without it. Does nothing in a release build.
+fake-service = []
 
 [dependencies]
 # `control`: the agent settings saved in the preferences (`integrations`); no UI and no network, every target.
