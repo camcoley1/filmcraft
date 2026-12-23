@@ -6,6 +6,7 @@
 //! | `ai.connect {port=9877}` | Clip ▸ AI | connects to the helper on another port |
 //! | `ai.enhanceSpeech` | Clip ▸ AI | M6c: [`enhance`] |
 //! | `ai.beatGrid` `ai.musicFit` | Sequence ▸ AI | M6d: [`beats`] |
+//! | `ai.stems` | Clip ▸ AI | M6b: [`stems`] |
 //! | `ai.echo` | (none) | the protocol test kind |
 //!
 //! A job kind the engine cannot apply is refused before the helper is asked ([`APPLIED_KINDS`],
@@ -68,10 +69,10 @@ pub(crate) const NOT_CONNECTED: &str = "AI helper not running (start craft-ai: c
 /// The job kinds whose results this build can apply. A helper may offer more; they are refused
 /// here before the helper is asked.
 #[cfg(not(test))]
-pub const APPLIED_KINDS: &[&str] = &["echo", "enhance", "beats"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "enhance", "beats", "stems"];
 /// The test build also applies `testFrames`, the shared code's test kind (`ai_media_tests.rs`).
 #[cfg(test)]
-pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "enhance", "beats"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "enhance", "beats", "stems"];
 
 /// Job folders changed (or heartbeat-touched) within this are never pruned: a job of another
 /// window or another FilmCraft.
@@ -345,6 +346,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: beats::FIT_PARAMS,
             enabled: beats::fit_enabled,
             run: beats::run_fit,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.stems",
+            label: "Extract Stems…",
+            menu: &["Clip", "AI"],
+            shortcut: None,
+            params: stems::PARAMS,
+            enabled: stems::enabled,
+            run: stems::run,
             journal: true,
             named: NamedKeys::NONE,
         },
@@ -1369,6 +1381,7 @@ fn apply(s: &mut Session, pj: &PendingAi, result: &JobResult, files: &[PathBuf])
         "echo" => apply_echo(s, &pj.fingerprint, result, files),
         "enhance" => enhance::apply(s, pj, files),
         "beats" => beats::apply(s, pj, files),
+        "stems" => stems::apply(s, pj, files),
         #[cfg(test)]
         "testFrames" => media_tests::apply_test_frames(s, pj, files),
         k => Err(EngineError::Other(format!("results of `{k}` jobs cannot be applied by this build"))),
@@ -1443,6 +1456,8 @@ pub mod audio;
 pub mod beats;
 #[path = "ai_enhance.rs"]
 pub mod enhance;
+#[path = "ai_stems.rs"]
+pub mod stems;
 #[path = "ai_video.rs"]
 pub mod video;
 

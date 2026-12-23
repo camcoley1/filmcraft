@@ -138,7 +138,7 @@ fn the_ai_menu_entries_are_the_ported_ones() {
     let ai: Vec<_> = crate::command_specs().iter().filter(|c| c.id.starts_with("ai.")).collect();
     let mut ids: Vec<&str> = ai.iter().map(|c| c.id).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["ai.beatGrid", "ai.connect", "ai.echo", "ai.enhanceSpeech", "ai.musicFit", "ai.status"]);
+    assert_eq!(ids, ["ai.beatGrid", "ai.connect", "ai.echo", "ai.enhanceSpeech", "ai.musicFit", "ai.status", "ai.stems"]);
     let in_menus: Vec<_> = ai.iter().filter(|c| !c.menu.is_empty()).map(|c| (c.id, c.menu)).collect();
     assert_eq!(
         in_menus,
@@ -147,6 +147,7 @@ fn the_ai_menu_entries_are_the_ported_ones() {
             ("ai.enhanceSpeech", &["Clip", "AI"][..]),
             ("ai.beatGrid", &["Sequence", "AI"][..]),
             ("ai.musicFit", &["Sequence", "AI"][..]),
+            ("ai.stems", &["Clip", "AI"][..]),
         ]
     );
 }
@@ -264,7 +265,7 @@ fn unsupported_kinds_are_refused_before_the_helper_is_asked() {
     let mut f = fixture("unsupported", Script { features: vec!["echo".into(), "reframe".into(), "stems".into()], ..Default::default() });
     let before = snapshot(&f.s);
     let clips = [f.clip];
-    for kind in ["reframe", "stems", "search"] {
+    for kind in ["reframe", "search"] {
         let spec = super::JobSpec { kind, label: "x", clips: &clips, params: json!({}), context: Value::Null, timeout: None, ..Default::default() };
         let e = super::start_job(&mut f.s, spec, true).unwrap_err().to_string();
         assert!(e.contains("not supported"), "{kind}: {e}");
