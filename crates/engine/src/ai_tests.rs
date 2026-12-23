@@ -308,7 +308,7 @@ fn unsupported_kinds_are_refused_before_the_helper_is_asked() {
         assert!(t0.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(5));
     }
-    f.s.ai.jobs.iter_mut().for_each(|j| j.kind = "stems");
+    f.s.ai.jobs.iter_mut().for_each(|j| j.kind = "notPortedYet");
     let before = snapshot(&f.s);
     finish(&mut f.s, id);
     assert!(
