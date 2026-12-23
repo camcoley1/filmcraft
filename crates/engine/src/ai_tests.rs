@@ -140,7 +140,21 @@ fn the_ai_menu_entries_are_the_ported_ones() {
     ids.sort_unstable();
     assert_eq!(
         ids,
-        ["ai.beatGrid", "ai.connect", "ai.echo", "ai.enhanceSpeech", "ai.interpolate", "ai.musicFit", "ai.reframe", "ai.status", "ai.stems", "ai.upscale"]
+        [
+            "ai.beatGrid",
+            "ai.connect",
+            "ai.echo",
+            "ai.enhanceSpeech",
+            "ai.indexProject",
+            "ai.interpolate",
+            "ai.musicFit",
+            "ai.reframe",
+            "ai.search",
+            "ai.searchResults",
+            "ai.status",
+            "ai.stems",
+            "ai.upscale",
+        ]
     );
     let in_menus: Vec<_> = ai.iter().filter(|c| !c.menu.is_empty()).map(|c| (c.id, c.menu)).collect();
     assert_eq!(

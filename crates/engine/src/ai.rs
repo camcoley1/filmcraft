@@ -11,6 +11,7 @@
 //! | `ai.interpolate` | Clip ▸ AI | M6f: [`interpolate`] |
 //! | `ai.reframe` | Clip ▸ AI | M6a: [`reframe`] |
 //! | `ai.echo` | (none) | the protocol test kind |
+//! | `ai.indexProject` `ai.search` `ai.searchResults` | (none) | M6e visual search, project-wide, nothing applied to the project: [`search`] |
 //!
 //! A job kind the engine cannot apply is refused before the helper is asked ([`APPLIED_KINDS`],
 //! [`apply`]).
@@ -121,6 +122,8 @@ pub struct AiState {
     /// When the helper was last asked (background hosts ask again every [`REPROBE`], so a helper
     /// started later, or one whose models became ready, is seen without a click).
     pub last_probe: Option<web_time::Instant>,
+    /// Visual search jobs and answers ([`search`]).
+    pub search: search::State,
 }
 
 /// How often a background host asks the helper again.
@@ -141,6 +144,7 @@ impl Default for AiState {
             jobs: Vec::new(),
             token: None,
             last_probe: None,
+            search: search::State::default(),
         }
     }
 }
@@ -629,7 +633,7 @@ pub fn project_cache_dir(s: &Session, project_id: &str) -> Result<PathBuf> {
 
 /// `dir` as a real folder (made when missing): never a symbolic link (or a Windows junction), so a
 /// link planted in the cache cannot send the helper's writes elsewhere.
-fn real_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn real_dir(dir: &Path) -> std::io::Result<()> {
     match std::fs::create_dir(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -684,7 +688,7 @@ pub(crate) fn create_job_dir(project_dir: &Path, mut name: impl FnMut() -> Strin
 
 /// `<kind>-<milliseconds>-<process id>-<random>`: unique across instances (the folder itself is
 /// made exclusively, [`create_job_dir`]).
-fn job_dir_name(kind: &str) -> String {
+pub(crate) fn job_dir_name(kind: &str) -> String {
     let ms = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let (r, _) = random_words();
     // no process ids in a browser (std's call would panic there)
@@ -999,7 +1003,7 @@ pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
 /// cancel that reaches the session before the result is applied wins, and the result is kept in
 /// its job folder instead. Any other job id is left alone.
 pub(crate) fn cancel_job(s: &Session, id: u64) {
-    if s.ai.jobs.iter().any(|pj| pj.job == id)
+    if (s.ai.jobs.iter().any(|pj| pj.job == id) || s.ai.search.has_job(id))
         && let Some(j) = s.jobs.iter().find(|j| j.id == id)
     {
         j.progress.cancel.store(true, Ordering::Relaxed);
@@ -1107,6 +1111,8 @@ pub fn poll(s: &mut Session) {
             }
         }
     }
+    // visual search jobs apply nothing to the project: they are only finished here
+    search::poll(s);
 }
 
 // ---------- results that become project media ----------
@@ -1513,6 +1519,8 @@ pub mod enhance;
 pub mod interpolate;
 #[path = "ai_reframe.rs"]
 pub mod reframe;
+#[path = "ai_search.rs"]
+pub mod search;
 #[path = "ai_stems.rs"]
 pub mod stems;
 #[path = "ai_upscale.rs"]

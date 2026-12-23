@@ -178,3 +178,10 @@ apply step, and nothing else. How it hooks in:
    feature's result format): happy path, stale project, cancel, bad or oversized result, undo and
    redo, save and reopen. `crates/engine/src/ai_media_tests.rs` drives the shared code through a
    test-only kind (`testFrames`) and is the model for a media feature's tests.
+7. **Project-wide jobs that apply nothing** (visual search, `ai_search.rs` as `ai::search`):
+   `ai.indexProject` and `ai.search` have no target clips and never edit the project, so they do
+   not go through `start_job`, its fingerprint or its undo step. They run as engine jobs all the
+   same (progress, `jobs.cancel`, a unique job folder in the AI cache, heartbeat, prune, panic
+   guard), are finished by `ai::poll` (also before each headless command) and are stopped when
+   the project is replaced. The index lives in `<media cache>/AI Index/<project id>/`, beside the
+   job cache; it is checked before every use and rebuilt, never trusted (module docs).
