@@ -2430,3 +2430,108 @@ fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
         assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
     }
 }
+
+/// A picture whose red and green give the source x and y (in pixels of a 160 x 90 frame).
+fn coordinates(x: f64, y: f64, _t: f64) -> [f32; 3] {
+    [(x / 160.0) as f32, (y / 90.0) as f32, 0.5]
+}
+
+/// [`coordinates`] with a bright textured subject on the right edge.
+fn coordinates_and_subject(x: f64, y: f64, t: f64) -> [f32; 3] {
+    let d = ((x - 150.0).powi(2) + (y - 45.0).powi(2)).sqrt();
+    if d < 9.0 { [1.0, 1.0, 1.0] } else { coordinates(x, y, t) }
+}
+
+/// Auto Reframe with Framing Follow Path, the path going from (50, 45) to (110, 55) and Reframe
+/// Zoom from 100 % to 150 % over the first second (media time).
+fn path_reframe() -> EffectInstance {
+    let mut ar = inst("auto_reframe");
+    set(&mut ar, "framing", ParamValue::Choice(super::temporal::FRAMING_PATH));
+    let sec = Tick(filmcraft_time::TICKS_PER_SECOND);
+    let path = ar.params.get_mut("path").unwrap();
+    path.keyframes = vec![Keyframe::new(Tick::ZERO, ParamValue::Vec2(Vec2::new(50.0, 45.0))), Keyframe::new(sec, ParamValue::Vec2(Vec2::new(110.0, 55.0)))];
+    let zoom = ar.params.get_mut("zoom").unwrap();
+    zoom.keyframes = vec![Keyframe::new(Tick::ZERO, ParamValue::Float(100.0)), Keyframe::new(sec, ParamValue::Float(150.0))];
+    ar
+}
+
+#[test]
+fn auto_reframe_follows_a_keyframed_path_frame_by_frame() {
+    // A 160 x 90 layer in a 90 x 160 sequence. At every frame the layer centre shows the path's
+    // point, and a point 10 px right of the centre shows the source 10 / zoom px right of it.
+    let ar = path_reframe();
+    let mut offset = ar.clone();
+    set(&mut offset, "offset", ParamValue::Vec2(Vec2::new(30.0, -20.0)));
+    let mut tracking = ar.clone();
+    set(&mut tracking, "framing", ParamValue::Choice(0));
+    let mut tracked_differs = 0;
+    for frame in 0..=24 {
+        let s = frame as f64 / 24.0;
+        let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: s, key: 0xBEF7, seq: (90, 160), pic: coordinates };
+        let c = FxCtx { t: Tick::from_seconds_f64(s), seconds: s, env: Some(&env), ..cx() };
+        let raw = env.render(s, 1.0);
+        let mut img = raw.clone();
+        crate::effects::apply(&mut img, &ar, &c);
+        let (px, py, z) = (50.0 + 60.0 * s, 45.0 + 10.0 * s, 1.0 + 0.5 * s);
+        // pixel 80 spans 80..81, so its centre is half a pixel right of the layer centre
+        let at = |x: usize, y: usize| img.get(x, y);
+        let centre = at(80, 45);
+        let (wx, wy) = (px + 0.5 / z, py + 0.5 / z);
+        assert!(
+            (centre[0] as f64 * 160.0 - wx).abs() < 0.3 && (centre[1] as f64 * 90.0 - wy).abs() < 0.3,
+            "frame {frame}: the centre shows {centre:?}, not ({wx}, {wy})"
+        );
+        let right = at(90, 45);
+        let rx = px + 10.5 / z;
+        assert!((right[0] as f64 * 160.0 - rx).abs() < 0.3, "frame {frame}: 10 px right shows x {} not {rx} (zoom {z})", right[0] * 160.0);
+        // Reframe Offset is not added, and nothing is tracked: the same without the clip's frames
+        let mut moved = raw.clone();
+        crate::effects::apply(&mut moved, &offset, &c);
+        assert_eq!(moved.px, img.px, "frame {frame}: the offset is not added to an explicit path");
+        // a bright subject elsewhere in the picture does not pull the window
+        let lure = ClipEnv { key: 0xBEFB, pic: coordinates_and_subject, ..env };
+        let mut lured = lure.render(s, 1.0);
+        crate::effects::apply(&mut lured, &ar, &FxCtx { env: Some(&lure), ..c });
+        let lc = lured.get(80, 45);
+        assert!((lc[0] - centre[0]).abs() < 1e-6 && (lc[1] - centre[1]).abs() < 1e-6, "frame {frame}: the path is not tracking");
+        let mut tracked = raw.clone();
+        crate::effects::apply(&mut tracked, &tracking, &c);
+        if max_diff(&tracked, &img) > 1e-3 {
+            tracked_differs += 1;
+        }
+    }
+    assert!(tracked_differs > 12, "tracking frames the same picture elsewhere ({tracked_differs} of 25 frames differ)");
+}
+
+#[test]
+fn an_auto_reframe_saved_without_framing_still_tracks() {
+    // As a project saved before Framing existed stores it
+    let old = r#"{"effect":"auto_reframe","enabled":true,"params":{
+        "aspect":{"value":{"Choice":0}},
+        "offset":{"value":{"Vec2":{"x":0.0,"y":0.0}}},
+        "preset":{"value":{"Choice":1}},
+        "zoom":{"value":{"Float":100.0}}}}"#;
+    let old: EffectInstance = serde_json::from_str(old).unwrap();
+    assert!(old.param("framing").is_none() && old.param("path").is_none());
+    fn subject(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        let d = ((x - 150.0).powi(2) + (y - 45.0).powi(2)).sqrt();
+        if d < 20.0 { texture(x, y) } else { [0.2, 0.2, 0.2] }
+    }
+    let run = |e: &EffectInstance, key: u64| {
+        let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key, seq: (90, 160), pic: subject };
+        let mut img = env.render(0.5, 1.0);
+        crate::effects::apply(&mut img, e, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+        img
+    };
+    let raw = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xBEF8, seq: (90, 160), pic: subject }.render(0.5, 1.0);
+    let saved = run(&old, 0xBEF8);
+    assert_eq!(saved.px, run(&inst("auto_reframe"), 0xBEF9).px, "a saved instance renders as a new one, which tracks");
+    assert!(max_diff(&saved, &raw) > 1e-3, "and it moved the window to the subject");
+    // the explicit path at its default (the layer centre) would not have moved it
+    let mut path = inst("auto_reframe");
+    set(&mut path, "framing", ParamValue::Choice(super::temporal::FRAMING_PATH));
+    assert_eq!(run(&path, 0xBEFA).px, raw.px);
+    // and it saves without the new fields, as before, so an older build reads it unchanged
+    let again = serde_json::to_value(&old).unwrap();
+    assert!(again["params"].get("framing").is_none() && again["params"].get("path").is_none());
+}

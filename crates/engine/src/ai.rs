@@ -9,6 +9,7 @@
 //! | `ai.stems` | Clip ▸ AI | M6b: [`stems`] |
 //! | `ai.upscale` | Clip ▸ AI | M6f: [`upscale`] (not AI-enhanced: a classical scaler) |
 //! | `ai.interpolate` | Clip ▸ AI | M6f: [`interpolate`] |
+//! | `ai.reframe` | Clip ▸ AI | M6a: [`reframe`] |
 //! | `ai.echo` | (none) | the protocol test kind |
 //!
 //! A job kind the engine cannot apply is refused before the helper is asked ([`APPLIED_KINDS`],
@@ -71,10 +72,10 @@ pub(crate) const NOT_CONNECTED: &str = "AI helper not running (start craft-ai: c
 /// The job kinds whose results this build can apply. A helper may offer more; they are refused
 /// here before the helper is asked.
 #[cfg(not(test))]
-pub const APPLIED_KINDS: &[&str] = &["echo", "enhance", "beats", "stems", "upscale", "interpolate"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "enhance", "beats", "stems", "upscale", "interpolate", "reframe"];
 /// The test build also applies `testFrames`, the shared code's test kind (`ai_media_tests.rs`).
 #[cfg(test)]
-pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "enhance", "beats", "stems", "upscale", "interpolate"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "enhance", "beats", "stems", "upscale", "interpolate", "reframe"];
 
 /// Job folders changed (or heartbeat-touched) within this are never pruned: a job of another
 /// window or another FilmCraft.
@@ -330,17 +331,6 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             named: NamedKeys::NONE,
         },
         CommandSpec {
-            id: "ai.upscale",
-            label: "High-Quality Upscale (not AI-enhanced)…",
-            menu: &["Clip", "AI"],
-            shortcut: None,
-            params: upscale::PARAMS,
-            enabled: upscale::enabled,
-            run: upscale::run,
-            journal: true,
-            named: NamedKeys::NONE,
-        },
-        CommandSpec {
             id: "ai.beatGrid",
             label: "Add Beat Markers",
             menu: &["Sequence", "AI"],
@@ -374,6 +364,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             named: NamedKeys::NONE,
         },
         CommandSpec {
+            id: "ai.upscale",
+            label: "High-Quality Upscale (not AI-enhanced)…",
+            menu: &["Clip", "AI"],
+            shortcut: None,
+            params: upscale::PARAMS,
+            enabled: upscale::enabled,
+            run: upscale::run,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
             id: "ai.interpolate",
             label: "Interpolate Frames…",
             menu: &["Clip", "AI"],
@@ -381,6 +382,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: interpolate::PARAMS,
             enabled: interpolate::enabled,
             run: interpolate::run,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.reframe",
+            label: "Auto Reframe (Tracked)…",
+            menu: &["Clip", "AI"],
+            shortcut: None,
+            params: reframe::PARAMS,
+            enabled: reframe::enabled,
+            run: reframe::run,
             journal: true,
             named: NamedKeys::NONE,
         },
@@ -1422,6 +1434,7 @@ fn apply(s: &mut Session, pj: &PendingAi, result: &JobResult, files: &[PathBuf])
         "stems" => stems::apply(s, pj, files),
         "upscale" => upscale::apply(s, pj, files),
         "interpolate" => interpolate::apply(s, pj, files),
+        "reframe" => reframe::apply(s, pj, files),
         #[cfg(test)]
         "testFrames" => media_tests::apply_test_frames(s, pj, files),
         k => Err(EngineError::Other(format!("results of `{k}` jobs cannot be applied by this build"))),
@@ -1498,6 +1511,8 @@ pub mod beats;
 pub mod enhance;
 #[path = "ai_interpolate.rs"]
 pub mod interpolate;
+#[path = "ai_reframe.rs"]
+pub mod reframe;
 #[path = "ai_stems.rs"]
 pub mod stems;
 #[path = "ai_upscale.rs"]

@@ -24,7 +24,7 @@ pub const LONG_COMMANDS: &[&str] = &["file.exportMedia"];
 /// lock is held for the whole job. The AI jobs come with the engine's `sidecar` feature.
 #[cfg(feature = "sidecar")]
 pub const LONG_COMMANDS: &[&str] =
-    &["file.exportMedia", "ai.echo", "ai.enhanceSpeech", "ai.beatGrid", "ai.musicFit", "ai.stems", "ai.upscale", "ai.interpolate"];
+    &["file.exportMedia", "ai.echo", "ai.enhanceSpeech", "ai.beatGrid", "ai.musicFit", "ai.stems", "ai.upscale", "ai.interpolate", "ai.reframe"];
 
 /// The error of a long call that failed (exports keep their established wording).
 pub fn failed(id: &str, e: &str) -> String {

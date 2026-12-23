@@ -153,6 +153,11 @@ fn centroid_cache() -> &'static CentroidCache {
 /// aspect, the layer covers the frame ([`super::reframes_to_sequence`]); one it leaves smaller than
 /// the frame (a masked Auto Reframe) zooms inside itself to the frame's size. A chosen aspect
 /// expects the clip placed so its centred window of that aspect fills the frame (Fill Frame does it).
+///
+/// Framing [`FRAMING_PATH`] skips the tracking: the window is centred on Framing Path (keyframed,
+/// in the clip's full-resolution source pixels, origin at the top-left corner of the picture, the
+/// layer centre while unset), at Reframe Zoom (keyframed), and Reframe Offset is not added. The
+/// window still stays inside the layer. A saved effect without Framing tracks, as it always did.
 pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (lw, lh) = (img.w as f64, img.h as f64);
     // the aspect of the window, in layer pixels, and the frame's size there when a masked Auto
@@ -197,6 +202,16 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         }
         None => (zoom, (target.0.min(lw) / zoom, target.1.min(lh) / zoom), (lw / 2.0, lh / 2.0)),
     };
+    if chv(e, "framing") == FRAMING_PATH {
+        // an explicit path: no tracking, no offset
+        let p = e.param("path").map(|p| p.vec2_at(cx.t)).unwrap_or(Vec2::new(f64::NAN, f64::NAN));
+        let k = cx.px_scale as f64;
+        let px = if p.x.is_finite() { p.x * k } else { lw / 2.0 };
+        let py = if p.y.is_finite() { p.y * k } else { lh / 2.0 };
+        let sx = px.clamp(vw / 2.0, (lw - vw / 2.0).max(vw / 2.0));
+        let sy = py.clamp(vh / 2.0, (lh - vh / 2.0).max(vh / 2.0));
+        return reframe_window(img, z, at, (sx, sy));
+    }
     let (half, step) = [(1.0, 0.25), (0.5, 0.125), (0.15, 0.05)][chv(e, "preset").min(2) as usize];
     let subject = match cx.env {
         Some(env) => {
@@ -237,6 +252,14 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let off = offv(e, "offset", cx);
     let sx = (subject.0 * lw + off.x).clamp(vw / 2.0, lw - vw / 2.0);
     let sy = (subject.1 * lh + off.y).clamp(vh / 2.0, lh - vh / 2.0);
+    reframe_window(img, z, at, (sx, sy));
+}
+
+/// Auto Reframe's Framing choice that follows Framing Path instead of tracking (0 tracks).
+pub const FRAMING_PATH: u32 = 1;
+
+/// Show the layer point `s` at the layer point `at`, zoomed by `z`.
+fn reframe_window(img: &mut Image, z: f64, at: (f64, f64), (sx, sy): (f64, f64)) {
     // output(p) = input(subject + (p − at) / z)
     let m = Affine::translate(at.0, at.1).then_apply(&Affine::scale(z, z)).then_apply(&Affine::translate(-sx, -sy));
     if (z - 1.0).abs() < 1e-9 && (sx - at.0).abs() < 1e-6 && (sy - at.1).abs() < 1e-6 {

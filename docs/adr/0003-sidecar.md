@@ -54,7 +54,8 @@ project pinned to Python 3.12). FilmCraft is its client.
    `place`, on four new audio tracks, `ai_stems.rs`; upscale: Clip ▸ AI ▸
    High-Quality Upscale (not AI-enhanced)…, the helper's classical scaler, `ai_upscale.rs`;
    interpolate: Clip ▸ AI ▸ Interpolate Frames…, `ai_interpolate.rs`; both publish PNG
-   sequences as project media). A job kind this build
+   sequences as project media; reframe: Clip ▸ AI ▸ Auto Reframe (Tracked)…, which writes the
+   helper's crop path into Auto Reframe's Follow Path framing, `ai_reframe.rs`). A job kind this build
    cannot apply is refused before the helper is asked, even if the helper offers it.
 5. **No helper I/O on the UI thread.** The desktop app turns on `AiState::background`
    (`ai::start_in_background`) before its first `ai.status`; from then every handshake runs on a

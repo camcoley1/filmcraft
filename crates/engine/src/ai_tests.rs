@@ -138,7 +138,10 @@ fn the_ai_menu_entries_are_the_ported_ones() {
     let ai: Vec<_> = crate::command_specs().iter().filter(|c| c.id.starts_with("ai.")).collect();
     let mut ids: Vec<&str> = ai.iter().map(|c| c.id).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["ai.beatGrid", "ai.connect", "ai.echo", "ai.enhanceSpeech", "ai.interpolate", "ai.musicFit", "ai.status", "ai.stems", "ai.upscale"]);
+    assert_eq!(
+        ids,
+        ["ai.beatGrid", "ai.connect", "ai.echo", "ai.enhanceSpeech", "ai.interpolate", "ai.musicFit", "ai.reframe", "ai.status", "ai.stems", "ai.upscale"]
+    );
     let in_menus: Vec<_> = ai.iter().filter(|c| !c.menu.is_empty()).map(|c| (c.id, c.menu)).collect();
     assert_eq!(
         in_menus,
@@ -150,6 +153,7 @@ fn the_ai_menu_entries_are_the_ported_ones() {
             ("ai.stems", &["Clip", "AI"][..]),
             ("ai.upscale", &["Clip", "AI"][..]),
             ("ai.interpolate", &["Clip", "AI"][..]),
+            ("ai.reframe", &["Clip", "AI"][..]),
         ]
     );
     // the helper's own limit stays in the label: the upscale is a classical scaler
@@ -267,10 +271,12 @@ fn helper_failures_fail_the_job_and_change_nothing() {
 /// asked, even when the helper offers it: no request, no cache folder, no project id.
 #[test]
 fn unsupported_kinds_are_refused_before_the_helper_is_asked() {
-    let mut f = fixture("unsupported", Script { features: vec!["echo".into(), "reframe".into(), "stems".into()], ..Default::default() });
+    // every kind the helper offers here but `notPortedYet` is ported in the combined build
+    let features = vec!["echo".into(), "reframe".into(), "stems".into(), "notPortedYet".into()];
+    let mut f = fixture("unsupported", Script { features, ..Default::default() });
     let before = snapshot(&f.s);
     let clips = [f.clip];
-    for kind in ["reframe", "search"] {
+    for kind in ["notPortedYet", "search"] {
         let spec = super::JobSpec { kind, label: "x", clips: &clips, params: json!({}), context: Value::Null, timeout: None, ..Default::default() };
         let e = super::start_job(&mut f.s, spec, true).unwrap_err().to_string();
         assert!(e.contains("not supported"), "{kind}: {e}");
@@ -285,7 +291,7 @@ fn unsupported_kinds_are_refused_before_the_helper_is_asked() {
         assert!(t0.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(5));
     }
-    f.s.ai.jobs.iter_mut().for_each(|j| j.kind = "reframe");
+    f.s.ai.jobs.iter_mut().for_each(|j| j.kind = "stems");
     let before = snapshot(&f.s);
     finish(&mut f.s, id);
     assert!(
