@@ -138,7 +138,7 @@ fn the_ai_menu_entries_are_the_ported_ones() {
     let ai: Vec<_> = crate::command_specs().iter().filter(|c| c.id.starts_with("ai.")).collect();
     let mut ids: Vec<&str> = ai.iter().map(|c| c.id).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["ai.beatGrid", "ai.connect", "ai.echo", "ai.enhanceSpeech", "ai.musicFit", "ai.status", "ai.stems"]);
+    assert_eq!(ids, ["ai.beatGrid", "ai.connect", "ai.echo", "ai.enhanceSpeech", "ai.interpolate", "ai.musicFit", "ai.status", "ai.stems", "ai.upscale"]);
     let in_menus: Vec<_> = ai.iter().filter(|c| !c.menu.is_empty()).map(|c| (c.id, c.menu)).collect();
     assert_eq!(
         in_menus,
@@ -148,8 +148,13 @@ fn the_ai_menu_entries_are_the_ported_ones() {
             ("ai.beatGrid", &["Sequence", "AI"][..]),
             ("ai.musicFit", &["Sequence", "AI"][..]),
             ("ai.stems", &["Clip", "AI"][..]),
+            ("ai.upscale", &["Clip", "AI"][..]),
+            ("ai.interpolate", &["Clip", "AI"][..]),
         ]
     );
+    // the helper's own limit stays in the label: the upscale is a classical scaler
+    let label = |id: &str| ai.iter().find(|c| c.id == id).map(|c| c.label).unwrap_or_default();
+    assert!(label("ai.upscale").contains("not AI-enhanced"), "{}", label("ai.upscale"));
 }
 
 #[test]

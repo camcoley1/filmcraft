@@ -45,6 +45,8 @@ fn the_ai_menu_entries_are_the_ported_ones_and_connect_never_blocks() {
             ("ai.connect", json!(["Clip", "AI"]), "Connect AI Helper"),
             ("ai.enhanceSpeech", json!(["Clip", "AI"]), "Enhance Speech…"),
             ("ai.stems", json!(["Clip", "AI"]), "Extract Stems…"),
+            ("ai.upscale", json!(["Clip", "AI"]), "High-Quality Upscale (not AI-enhanced)…"),
+            ("ai.interpolate", json!(["Clip", "AI"]), "Interpolate Frames…"),
             ("ai.beatGrid", json!(["Sequence", "AI"]), "Add Beat Markers"),
             ("ai.musicFit", json!(["Sequence", "AI"]), "Fit Music to Length…"),
         ],

@@ -7,6 +7,8 @@
 //! | `ai.enhanceSpeech` | Clip ▸ AI | M6c: [`enhance`] |
 //! | `ai.beatGrid` `ai.musicFit` | Sequence ▸ AI | M6d: [`beats`] |
 //! | `ai.stems` | Clip ▸ AI | M6b: [`stems`] |
+//! | `ai.upscale` | Clip ▸ AI | M6f: [`upscale`] (not AI-enhanced: a classical scaler) |
+//! | `ai.interpolate` | Clip ▸ AI | M6f: [`interpolate`] |
 //! | `ai.echo` | (none) | the protocol test kind |
 //!
 //! A job kind the engine cannot apply is refused before the helper is asked ([`APPLIED_KINDS`],
@@ -69,10 +71,10 @@ pub(crate) const NOT_CONNECTED: &str = "AI helper not running (start craft-ai: c
 /// The job kinds whose results this build can apply. A helper may offer more; they are refused
 /// here before the helper is asked.
 #[cfg(not(test))]
-pub const APPLIED_KINDS: &[&str] = &["echo", "enhance", "beats", "stems"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "enhance", "beats", "stems", "upscale", "interpolate"];
 /// The test build also applies `testFrames`, the shared code's test kind (`ai_media_tests.rs`).
 #[cfg(test)]
-pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "enhance", "beats", "stems"];
+pub const APPLIED_KINDS: &[&str] = &["echo", "testFrames", "enhance", "beats", "stems", "upscale", "interpolate"];
 
 /// Job folders changed (or heartbeat-touched) within this are never pruned: a job of another
 /// window or another FilmCraft.
@@ -328,6 +330,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             named: NamedKeys::NONE,
         },
         CommandSpec {
+            id: "ai.upscale",
+            label: "High-Quality Upscale (not AI-enhanced)…",
+            menu: &["Clip", "AI"],
+            shortcut: None,
+            params: upscale::PARAMS,
+            enabled: upscale::enabled,
+            run: upscale::run,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
             id: "ai.beatGrid",
             label: "Add Beat Markers",
             menu: &["Sequence", "AI"],
@@ -357,6 +370,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: stems::PARAMS,
             enabled: stems::enabled,
             run: stems::run,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.interpolate",
+            label: "Interpolate Frames…",
+            menu: &["Clip", "AI"],
+            shortcut: None,
+            params: interpolate::PARAMS,
+            enabled: interpolate::enabled,
+            run: interpolate::run,
             journal: true,
             named: NamedKeys::NONE,
         },
@@ -746,6 +770,13 @@ pub struct JobSpec<'a> {
     /// into a new folder ([`media_dir`]; a copy, with progress, when that is on another volume)
     /// before the result is applied, so a cache prune never removes media the project uses.
     pub media: bool,
+    /// Most result files this job may return (default: [`Limits::max_files`]). A job that knows
+    /// how many files it expects (one per frame) sets that number, so a frame job is not refused
+    /// by the general limit and a helper that writes more is.
+    pub max_files: Option<usize>,
+    /// Most bytes the result files of this job may take together (default:
+    /// [`Limits::max_result_bytes`]); a frame job sets its own bound, checked before it starts.
+    pub max_result_bytes: Option<u64>,
 }
 
 impl Default for JobSpec<'_> {
@@ -761,6 +792,8 @@ impl Default for JobSpec<'_> {
             finish: None,
             loose: false,
             media: false,
+            max_files: None,
+            max_result_bytes: None,
         }
     }
 }
@@ -775,7 +808,7 @@ pub type Finisher = fn(&[PathBuf], &Value, &dyn crate::Services, &dyn Fn() -> bo
 /// Start a `kind` job on `clips` of the active sequence (see the module docs). `wait` runs it to
 /// the end, result applied, before returning (not in a [`AiState::background`] host).
 pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
-    let JobSpec { kind, label, clips, params, context, timeout, prepare, finish, loose, media } = spec;
+    let JobSpec { kind, label, clips, params, context, timeout, prepare, finish, loose, media, max_files, max_result_bytes } = spec;
     if !APPLIED_KINDS.contains(&kind) {
         return Err(EngineError::Other(format!("`{kind}` jobs are not supported by this build")));
     }
@@ -813,7 +846,12 @@ pub fn start_job(s: &mut Session, spec: JobSpec, wait: bool) -> Result<Value> {
         s.log.push(crate::panels::Level::Info, "ai", m);
     }
     let outcome: Arc<Mutex<Option<Ready>>> = Arc::default();
-    let limits = Limits { timeout: timeout.unwrap_or(s.ai.limits.timeout).min(s.ai.limits.timeout), ..s.ai.limits };
+    let limits = Limits {
+        timeout: timeout.unwrap_or(s.ai.limits.timeout).min(s.ai.limits.timeout),
+        max_files: max_files.unwrap_or(s.ai.limits.max_files),
+        max_result_bytes: max_result_bytes.unwrap_or(s.ai.limits.max_result_bytes),
+        ..s.ai.limits
+    };
     let (prog, res, out, to) = (job.progress.clone(), job.result.clone(), outcome.clone(), media.clone());
     let (finish_context, services) = (context.clone(), s.services.clone());
     let run = move || {
@@ -1382,6 +1420,8 @@ fn apply(s: &mut Session, pj: &PendingAi, result: &JobResult, files: &[PathBuf])
         "enhance" => enhance::apply(s, pj, files),
         "beats" => beats::apply(s, pj, files),
         "stems" => stems::apply(s, pj, files),
+        "upscale" => upscale::apply(s, pj, files),
+        "interpolate" => interpolate::apply(s, pj, files),
         #[cfg(test)]
         "testFrames" => media_tests::apply_test_frames(s, pj, files),
         k => Err(EngineError::Other(format!("results of `{k}` jobs cannot be applied by this build"))),
@@ -1456,8 +1496,12 @@ pub mod audio;
 pub mod beats;
 #[path = "ai_enhance.rs"]
 pub mod enhance;
+#[path = "ai_interpolate.rs"]
+pub mod interpolate;
 #[path = "ai_stems.rs"]
 pub mod stems;
+#[path = "ai_upscale.rs"]
+pub mod upscale;
 #[path = "ai_video.rs"]
 pub mod video;
 
