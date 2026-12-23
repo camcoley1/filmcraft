@@ -1553,12 +1553,16 @@ fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
     let min = Tick::from_seconds_f64(seconds_p(p, "minSeconds", CMD)?.unwrap_or(preset_min));
     let keep = Tick::from_seconds_f64(seconds_p(p, "keepSeconds", CMD)?.unwrap_or(preset_keep));
     let guard = onset_guard_p(p, CMD, s.prefs.media_analysis.onset_guard_ms)?;
+    let keep_unread = untranscribed_p(p, CMD)?;
     let speech = sequence_speech(s);
     // Cutting a filler on frame boundaries can leave a sliver of it, which is not speech to keep.
     let trimmed = speech_to_keep(speech.trimmed, &s.prefs.media_analysis.fillers());
-    let others: Vec<TimeRange> = speech.hidden.iter().chain(&trimmed).map(SeqWord::range).collect();
+    let mut others: Vec<TimeRange> = speech.hidden.iter().chain(&trimmed).map(SeqWord::range).collect();
+    let unread = unread_audio(s, &speech.shown, keep_unread);
+    others.extend(unread.kept.iter().copied());
     let ranges = tx::find_pauses(&speech.shown, &others, min, keep, guard, s.sequence_rate());
-    remove_ranges(s, "Remove Pauses", ranges)
+    let r = remove_ranges(s, "Remove Pauses", ranges)?;
+    Ok(unread.report(s, r))
 }
 
 fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1573,13 +1577,85 @@ fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
         None => s.prefs.media_analysis.fillers(),
     };
     let guard = onset_guard_p(p, CMD, s.prefs.media_analysis.onset_guard_ms)?;
+    let keep_unread = untranscribed_p(p, CMD)?;
     let mut speech = sequence_speech(s);
     let hits = tx::find_fillers(&speech.shown, &fillers);
     // A filler another microphone picks up too is not speech to keep.
     speech.hidden.append(&mut speech.trimmed);
-    let others: Vec<TimeRange> = speech_to_keep(speech.hidden, &fillers).iter().map(SeqWord::range).collect();
+    let mut others: Vec<TimeRange> = speech_to_keep(speech.hidden, &fillers).iter().map(SeqWord::range).collect();
+    let unread = unread_audio(s, &speech.shown, keep_unread);
+    others.extend(unread.kept.iter().copied());
     let ranges = tx::filler_ranges(&speech.shown, &hits, &others, guard, s.sequence_rate());
-    remove_ranges(s, "Remove Filler Words", ranges)
+    let r = remove_ranges(s, "Remove Filler Words", ranges)?;
+    Ok(unread.report(s, r))
+}
+
+/// `untranscribed`: what Remove Pauses and Remove Filler Words do with audio clips whose speech the
+/// transcript can't read ([`tx::unread_audio`]): `"keep"` (the default) keeps their time whole,
+/// `"cut"` cuts through them as if they were silent. Anything else is refused.
+fn untranscribed_p(p: &Value, cmd: &str) -> Result<bool> {
+    match p.get("untranscribed").filter(|v| !v.is_null()) {
+        None => Ok(true),
+        Some(v) => match v.as_str() {
+            Some("keep") => Ok(true),
+            Some("cut") => Ok(false),
+            _ => Err(bad(cmd, "`untranscribed` must be \"keep\" or \"cut\"")),
+        },
+    }
+}
+
+/// The audio clips a cut could reach whose speech the transcript can't read.
+struct UnreadAudio {
+    /// Their time, to keep (empty when the caller chose to cut through them).
+    kept: Vec<TimeRange>,
+    clips: usize,
+    /// Their audio tracks, as `A1`, `A2`…
+    tracks: Vec<String>,
+    keep: bool,
+}
+
+/// [`tx::unread_audio`], limited to the clips that reach the time between the first and the last
+/// word of the sequence transcript: no cut is made outside it.
+fn unread_audio(s: &Session, words: &[SeqWord], keep: bool) -> UnreadAudio {
+    let span = match (words.iter().map(|w| w.start).min(), words.iter().map(|w| w.end).max()) {
+        (Some(a), Some(b)) if b > a => TimeRange::from_bounds(a, b),
+        _ => return UnreadAudio { kept: Vec::new(), clips: 0, tracks: Vec::new(), keep },
+    };
+    let unread: Vec<tx::UnreadClip> = match s.active_sequence() {
+        Some(q) => tx::unread_audio(q, &s.project.transcripts, |item| media_item(s, item)),
+        None => Vec::new(),
+    };
+    let unread: Vec<tx::UnreadClip> = unread.into_iter().filter(|c| c.range.overlaps(&span)).collect();
+    let tracks: BTreeSet<usize> = unread.iter().map(|c| c.track).collect();
+    UnreadAudio {
+        kept: if keep { unread.iter().map(|c| c.range).collect() } else { Vec::new() },
+        clips: unread.len(),
+        tracks: tracks.into_iter().map(|t| format!("A{}", t.saturating_add(1))).collect(),
+        keep,
+    }
+}
+
+impl UnreadAudio {
+    /// `result` with what happened to the unread clips, also logged as a warning: the user learns
+    /// why time was kept, or that it was cut unchecked.
+    fn report(&self, s: &mut Session, mut result: Value) -> Value {
+        if self.clips == 0 {
+            return result;
+        }
+        let what = if self.clips == 1 { "1 audio clip".to_string() } else { format!("{} audio clips", self.clips) };
+        let on = self.tracks.join(", ");
+        let warning = if self.keep {
+            format!(
+                "Kept the time of {what} on {on} that the transcript can't read (not transcribed, disabled, reversed, a frame hold or no speed), since it may hold speech. Transcribe it, lock its track, or choose to cut through it."
+            )
+        } else {
+            format!("Cut through {what} on {on} that the transcript can't read, without checking it for speech.")
+        };
+        s.log.push(crate::panels::Level::Warning, "transcript", warning.clone());
+        result["untranscribed"] = json!({"clips": self.clips, "tracks": self.tracks, "kept": self.keep});
+        result["warnings"] = json!([warning]);
+        result
+    }
 }
 
 fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1894,7 +1970,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.removePauses",
             "Remove Pauses",
             &["Sequence", "Transcript"],
-            r#"{"preset":"gentle"|"balanced"|"aggressive"?,"minSeconds":f?,"keepSeconds":f?,"onsetGuardMs":n?}"#,
+            r#"{"preset":"gentle"|"balanced"|"aggressive"?,"minSeconds":f?,"keepSeconds":f?,"onsetGuardMs":n?,"untranscribed":"keep"|"cut"?}"#,
             has_transcript,
             remove_pauses,
             true,
@@ -1912,7 +1988,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.removeFillers",
             "Remove Filler Words",
             &["Sequence", "Transcript"],
-            r#"{"fillers":[str]?,"onsetGuardMs":n?}"#,
+            r#"{"fillers":[str]?,"onsetGuardMs":n?,"untranscribed":"keep"|"cut"?}"#,
             has_transcript,
             remove_fillers,
             true,

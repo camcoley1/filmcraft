@@ -59,9 +59,9 @@ the control channel and MCP agents can do the same.
 | `transcript.select` | Mark In/Out around words `from..=to` (frame-snapped outward) and move the playhead there. |
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
 | `transcript.renameSpeaker` | Rename a speaker by name (every transcript) or by index in one `item`. |
-| `transcript.removeFillers` | Ripple-delete filler words (`fillers`, else the Settings list, default um/uh/erm/…; phrases such as "you know" allowed). `onsetGuardMs`: see [Tightening speech](#tightening-speech-presets-and-the-onset-guard). |
+| `transcript.removeFillers` | Ripple-delete filler words (`fillers`, else the Settings list, default um/uh/erm/…; phrases such as "you know" allowed). `onsetGuardMs`: see [Tightening speech](#tightening-speech-presets-and-the-onset-guard); `untranscribed` (`"keep"`, the default, or `"cut"`): audio without a transcript, in the same section. |
 | `multicam.autoSwitch` | Clip ▸ Multi-Camera ▸ Auto-Switch by Speaker. Cut a multi-camera clip to whoever is talking, from the speaker labels of the transcripts of its source's audio (`transcript.generate` with `diarize`, or a transcript brought with `transcript.set`): `speakers` maps names to cameras (default: speaker n to camera n+1), `minShotSeconds` (2), `leadSeconds` (0.1), `wideCamera` with `wideAfterSeconds` for long silences, `in`/`out`. Silence is judged on every word (a speaker's own long pause, the start and the end of the range count; unlabelled speech and speech the sequence transcript leaves out are not silence). No words is not silence: time where the clip plays audio without a transcript (a camera nobody transcribed, media without a transcript, a reversed or held clip), or no transcribed audio at all, gets no wide shot and starts no turn; the result lists it as `untranscribed` with a `note`. A transcript with no words covers its clip: it says nobody speaks there. A clip of a subclip reads the transcript of the subclip's media. A clip cut before is switched as a whole run of pieces, so a re-run is complete. `clip`/`clips` name the clip or the command fails; a source without a transcript or without speaker labels is refused and nothing changes. One undo step; no cut lands inside a word. Overlapping speech gets no wide shot of its own. |
-| `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. `preset` and `onsetGuardMs`: see [Tightening speech](#tightening-speech-presets-and-the-onset-guard). |
+| `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. `preset` and `onsetGuardMs`: see [Tightening speech](#tightening-speech-presets-and-the-onset-guard); `untranscribed` as for `removeFillers`. |
 | `transcript.createCaptions` | Lay the words out as captions on a new caption track (`maxChars`, `lines`, `minSeconds`, `maxSeconds`, `gapFrames`). |
 | `transcript.export` | Write the sequence transcript to `path` as a script to read, edit or print: the sequence's name, then a paragraph per speaker turn or pause (`paragraphGapSeconds`, default 1.5). `format` is `txt`, `docx` or `hwpx` (default: from the file extension, else `txt`); `timecodes` (default off) and `speakers` (default on) label each paragraph. `replace: false` refuses to write over a file. In the app: File ▸ Export ▸ Export Transcript…, or the button in the Transcript tab. |
 | `transcript.models` / `transcript.downloadModel` | List the speech models (size, licence, installed) / download one. |
@@ -99,12 +99,20 @@ Whatever the parameters, the cuts also:
   out because a higher track's transcript is shown there (a second microphone): a pause has to be
   silent on every track, and a filler cut keeps clear of every word it would reach. The part of a
   word left at a clip edge counts too. Only a filler that is a single word (`um`) may be cut there; a
-  phrase filler on a track the transcript leaves out is kept, so a filler under it may stay in.
-  Tracks without a transcript can't be checked;
+  phrase filler on a track the transcript leaves out is kept, so a filler under it may stay in;
+- never cut into audio the transcript can't read: a clip on an unlocked audio track whose media has
+  no transcript, or that is disabled, reversed, a frame hold or has no positive speed, may hold
+  speech, so its whole time is kept (music on its own track keeps every pause under it). The result
+  then has `untranscribed` (`clips`, `tracks` such as `["A2"]`, `kept: true`) and a `warnings` line,
+  which also goes to the Events panel. To cut anyway: transcribe that audio (a transcript with no
+  words says it is silent), lock its track (a cut never takes a locked track), or pass
+  `untranscribed: "cut"`, which cuts through it unchecked and reports `kept: false`;
 - cut through fillers that touch (`um uh`), so no sliver is left between them; fillers apart in time
-  are separate cuts;
+  are separate cuts; speech heard in the middle of a filler (on another track) is kept with its
+  guard, and the parts of the filler on both sides of it go;
 - match a phrase filler such as "you know" only when its words follow each other in the
-  recording, in one clip, from one speaker, and at most 0.5 s apart;
+  recording, in one clip, from one speaker (the same speaker of that recording's transcript; two
+  speakers who share a name are still two), and at most 0.5 s apart;
 - land on frame boundaries at fractional rates such as 29.97 without rounding a tick into the word
   before.
 
