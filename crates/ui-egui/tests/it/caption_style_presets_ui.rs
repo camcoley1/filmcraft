@@ -141,6 +141,23 @@ fn caption_style_menu_sets_word_animation_safe_area_and_word_by_word() {
         d.harness.get_by_label("Static").accesskit_node().toggled().expect("a checkable row")
     };
     assert_eq!(static_checked(&mut d), Toggled::False, "Word by word is on");
+    // the control channel reads the same state: the chosen Word Animation option is the one checked
+    let checked = |d: &mut Driver| -> Vec<(String, serde_json::Value)> {
+        let v = d.ok("ui.elements", json!({"prefix": "text.captions.style.animation.option."}));
+        v.as_array().unwrap().iter().map(|e| (e["id"].as_str().unwrap_or_default().to_string(), e["checked"].clone())).collect()
+    };
+    let rows = checked(&mut d);
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|(_, c)| *c == json!(false)), "no option is chosen while Word by word is on: {rows:?}");
+    d.ok("ui.click", json!({"id": "text.captions.style.animation.option.karaoke"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.captions.style.menu"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.captions.style.animation"}));
+    d.frames(3);
+    let rows = checked(&mut d);
+    let on: Vec<&str> = rows.iter().filter(|(_, c)| *c == json!(true)).map(|(id, _)| id.as_str()).collect();
+    assert_eq!(on, ["text.captions.style.animation.option.karaoke"], "{rows:?}");
     d.ok("ui.click", json!({"id": "text.captions.style.animation.option.none"}));
     d.frames(3);
     let st = style(&mut d);

@@ -348,6 +348,108 @@ fn reachable_lines(top: f32, lh: f32, n: usize, g: Grid, reach: f32) -> std::ops
     (line_at(g.y as f32 - reach - lh).ceil().max(0.0) as usize).min(end)..end
 }
 
+/// The coverage masks of one caption overlay, all the overlay's size (the optional ones empty
+/// when unused).
+struct Masks {
+    cover: Vec<f32>,
+    bg: Vec<f32>,
+    hi: Vec<f32>,
+    lit: Vec<f32>,
+    boxm: Vec<f32>,
+}
+
+/// The caption text wrapped to `max_w`, without empty lines. (Speaker names are metadata; like
+/// Premiere, they are not burned in.)
+fn wrapped_lines(c: &Caption, ts: &TextStyle, max_w: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for l in c.plain_lines() {
+        lines.extend(wrap(l.trim(), ts, max_w));
+    }
+    lines.retain(|l| !l.is_empty());
+    lines
+}
+
+/// The top edge of the text block: a WebVTT line override wins over the anchor.
+fn block_top(line_override: Option<f32>, anchor: CaptionAnchor, margin: f32, h: f32, block_h: f32) -> f32 {
+    match (line_override, anchor) {
+        (Some(f), _) => (f * h).min(h - block_h),
+        (None, CaptionAnchor::Top) => margin,
+        (None, CaptionAnchor::Middle) => (h - block_h) / 2.0,
+        (None, CaptionAnchor::Bottom) => h - margin - block_h,
+    }
+    .max(0.0)
+    .round()
+}
+
+/// The left edge of every line for the alignment.
+fn line_xs(widths: &[f32], align: CaptionAlign, w: f32, side: f32, pad_x: f32) -> Vec<f32> {
+    widths
+        .iter()
+        .map(|&lw| match align {
+            CaptionAlign::Left => side + pad_x,
+            CaptionAlign::Right => w - side - pad_x - lw,
+            CaptionAlign::Center => (w - lw) / 2.0,
+        })
+        .collect()
+}
+
+/// Composite the masks (background, box, outline, text, spoken word, karaoke) into premultiplied
+/// RGBA pixels, bottom to top.
+fn composite_masks(style: &CaptionStyle, outline: f32, grid: Grid, m: &Masks) -> Vec<f32> {
+    let Masks { cover, bg, hi, lit, boxm } = m;
+    let stroke = if outline <= 0.0 {
+        Vec::new()
+    } else if lit.is_empty() {
+        dilate(cover, grid.w, grid.h, outline)
+    } else {
+        let all: Vec<f32> = cover.iter().zip(lit).map(|(a, b)| (a + b).min(1.0)).collect();
+        dilate(&all, grid.w, grid.h, outline)
+    };
+    let (tc, bc, oc) = (lin(style.color), lin(style.background_color), lin(style.outline_color));
+    let hc = style.highlight.map(lin);
+    let (kc, xc) = match style.animation {
+        CaptionAnimation::KaraokeHighlight { highlight_color } => (lin(highlight_color), [0.0; 4]),
+        CaptionAnimation::Boxed { box_color, .. } => ([0.0; 4], lin(box_color)),
+        _ => ([0.0; 4], [0.0; 4]),
+    };
+    let mut out = vec![0.0f32; grid.w * grid.h * 4];
+    for j in 0..grid.w * grid.h {
+        let mut p = [0.0f32; 4];
+        let over = |p: &mut [f32; 4], c: [f32; 4], a: f32| {
+            if a > 0.0 {
+                for k in 0..4 {
+                    p[k] = c[k] * a + p[k] * (1.0 - c[3] * a);
+                }
+            }
+        };
+        over(&mut p, bc, bg[j]);
+        if let Some(&a) = boxm.get(j) {
+            over(&mut p, xc, a);
+        }
+        if !stroke.is_empty() {
+            over(&mut p, oc, stroke[j]);
+        }
+        // the spoken word's share of the text's coverage takes the highlight colour, in one
+        // composite: antialiased edges keep the text's own coverage
+        match (hc, hi.get(j).copied()) {
+            (Some(hc), Some(a)) if a > 0.0 && cover[j] > 0.0 => {
+                let w = (a / cover[j]).min(1.0);
+                let mut c = [0.0f32; 4];
+                for k in 0..4 {
+                    c[k] = tc[k] * (1.0 - w) + hc[k] * w;
+                }
+                over(&mut p, c, cover[j]);
+            }
+            _ => over(&mut p, tc, cover[j]),
+        }
+        if let Some(&a) = lit.get(j) {
+            over(&mut p, kc, a);
+        }
+        out[j * 4..j * 4 + 4].copy_from_slice(&p);
+    }
+    out
+}
+
 fn draw(c: &Caption, style: &CaptionStyle, words: Words, w: usize, h: usize) -> Option<Overlay> {
     if w == 0 || h == 0 {
         return None;
@@ -356,12 +458,7 @@ fn draw(c: &Caption, style: &CaptionStyle, words: Words, w: usize, h: usize) -> 
     let px = (style.size.clamp(4.0, MAX_CAPTION_SIZE_1080) * scale).clamp(4.0f32.min(h as f32), h as f32);
     let max_w = w as f32 * 0.9;
     let ts = caption_style(&style.font, &style.font_style, px);
-    let mut lines: Vec<String> = Vec::new();
-    // (speaker names are metadata; like Premiere, they are not burned in)
-    for l in c.plain_lines() {
-        lines.extend(wrap(l.trim(), &ts, max_w));
-    }
-    lines.retain(|l| !l.is_empty());
+    let lines = wrapped_lines(c, &ts, max_w);
     if lines.is_empty() {
         return None;
     }
@@ -373,24 +470,10 @@ fn draw(c: &Caption, style: &CaptionStyle, words: Words, w: usize, h: usize) -> 
     let (line_override, align_override) = vtt_overrides(&c.settings);
     let align = align_override.unwrap_or(style.align);
     let margin = style.margin.clamp(0.0, 0.45) * h as f32;
-    let top = match (line_override, style.anchor) {
-        (Some(f), _) => (f * h as f32).min(h as f32 - block_h),
-        (None, CaptionAnchor::Top) => margin,
-        (None, CaptionAnchor::Middle) => (h as f32 - block_h) / 2.0,
-        (None, CaptionAnchor::Bottom) => h as f32 - margin - block_h,
-    }
-    .max(0.0)
-    .round();
+    let top = block_top(line_override, style.anchor, margin, h as f32, block_h);
     let side = w as f32 * 0.05;
     let widths: Vec<f32> = lines.iter().map(|l| filmcraft_text::measure(l, &ts)).collect();
-    let xs: Vec<f32> = widths
-        .iter()
-        .map(|&lw| match align {
-            CaptionAlign::Left => side + pad_x,
-            CaptionAlign::Right => w as f32 - side - pad_x - lw,
-            CaptionAlign::Center => (w as f32 - lw) / 2.0,
-        })
-        .collect();
+    let xs = line_xs(&widths, align, w as f32, side, pad_x);
     let outline = (style.outline * scale).clamp(0.0, MAX_OUTLINE_RADIUS);
     let anim = match words {
         Words::Animated(t) => Some(t),
@@ -517,57 +600,9 @@ fn draw(c: &Caption, style: &CaptionStyle, words: Words, w: usize, h: usize) -> 
             }
         }
     }
-    let stroke = if outline <= 0.0 {
-        Vec::new()
-    } else if lit.is_empty() {
-        dilate(&cover, ow, oh, outline)
-    } else {
-        let all: Vec<f32> = cover.iter().zip(&lit).map(|(a, b)| (a + b).min(1.0)).collect();
-        dilate(&all, ow, oh, outline)
-    };
-    let (tc, bc, oc) = (lin(style.color), lin(style.background_color), lin(style.outline_color));
-    let hc = style.highlight.map(lin);
-    let (kc, xc) = match style.animation {
-        CaptionAnimation::KaraokeHighlight { highlight_color } => (lin(highlight_color), [0.0; 4]),
-        CaptionAnimation::Boxed { box_color, .. } => ([0.0; 4], lin(box_color)),
-        _ => ([0.0; 4], [0.0; 4]),
-    };
-    let mut out = vec![0.0f32; ow * oh * 4];
-    for j in 0..ow * oh {
-        let mut p = [0.0f32; 4];
-        let over = |p: &mut [f32; 4], c: [f32; 4], a: f32| {
-            if a > 0.0 {
-                for k in 0..4 {
-                    p[k] = c[k] * a + p[k] * (1.0 - c[3] * a);
-                }
-            }
-        };
-        over(&mut p, bc, bg[j]);
-        if let Some(&a) = boxm.get(j) {
-            over(&mut p, xc, a);
-        }
-        if !stroke.is_empty() {
-            over(&mut p, oc, stroke[j]);
-        }
-        // the spoken word's share of the text's coverage takes the highlight colour, in one
-        // composite: antialiased edges keep the text's own coverage
-        match (hc, hi.get(j).copied()) {
-            (Some(hc), Some(a)) if a > 0.0 && cover[j] > 0.0 => {
-                let w = (a / cover[j]).min(1.0);
-                let mut c = [0.0f32; 4];
-                for k in 0..4 {
-                    c[k] = tc[k] * (1.0 - w) + hc[k] * w;
-                }
-                over(&mut p, c, cover[j]);
-            }
-            _ => over(&mut p, tc, cover[j]),
-        }
-        if let Some(&a) = lit.get(j) {
-            over(&mut p, kc, a);
-        }
-        out[j * 4..j * 4 + 4].copy_from_slice(&p);
-    }
-    Some(Overlay { x: ox, y: oy, w: ow, h: oh, px: out })
+    let masks = Masks { cover, bg, hi, lit, boxm };
+    let px = composite_masks(style, outline, grid, &masks);
+    Some(Overlay { x: ox, y: oy, w: ow, h: oh, px })
 }
 
 /// Upper bound on outline work for one caption: covered source pixels times disc offsets.
@@ -1595,6 +1630,72 @@ mod tests {
             // and through the length-share entry point too
             assert_eq!(render_caption_at(&timed(), &both, 1920, 1080, Some(0.5)), render_caption(&timed(), &both, 1920, 1080));
         }
+    }
+
+    /// FNV-1a over an overlay's position, size and 8 bit pixels.
+    fn overlay_hash(o: &Option<Overlay>) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |b: u8| {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        let Some(o) = o else { return 0 };
+        for v in [o.x as i64, o.y as i64, o.w as i64, o.h as i64] {
+            v.to_le_bytes().into_iter().for_each(&mut eat);
+        }
+        for &p in &o.px {
+            eat((p.clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
+        h
+    }
+
+    /// The burned pixels of a spread of styles, words and frame sizes, hashed. This pins the
+    /// output of `draw` so that restructuring it cannot change a pixel. The hashes were taken
+    /// before `draw` was split into helpers.
+    #[test]
+    fn burned_caption_pixels_are_unchanged() {
+        let outlined = CaptionStyle { outline: 3.0, background: true, ..Default::default() };
+        let corner = CaptionStyle { anchor: CaptionAnchor::Top, align: CaptionAlign::Left, margin: 0.1, size: 40.0, ..Default::default() };
+        let right = CaptionStyle { align: CaptionAlign::Right, anchor: CaptionAnchor::Middle, line_spacing: 1.6, ..Default::default() };
+        let lit = CaptionStyle { highlight: Some(YELLOW), ..Default::default() };
+        let long = cap(&"many words in a long caption ".repeat(8));
+        let karaoke = style(CaptionAnimation::KaraokeHighlight { highlight_color: YELLOW });
+        let pop = style(CaptionAnimation::WordPop { scale: 1.5 });
+        let boxed = CaptionStyle { outline: 2.0, ..style(CaptionAnimation::Boxed { box_color: [255, 0, 0, 255], pad: 8.0 }) };
+        let at = |c: &Caption, st: &CaptionStyle, t: i64| overlay_hash(&render_caption_at_time(c, st, Tick(t), 1920, 1080));
+        let got = [
+            ("default", overlay_hash(&render_caption(&cap("Hello world"), &CaptionStyle::default(), 1920, 1080))),
+            ("outlined box", overlay_hash(&render_caption(&cap("Hello world"), &outlined, 1920, 1080))),
+            ("top left", overlay_hash(&render_caption(&cap("Top left\nsecond line"), &corner, 1280, 720))),
+            ("right middle", overlay_hash(&render_caption(&cap("Right\nmiddle"), &right, 1080, 1920))),
+            ("wrapped", overlay_hash(&render_caption(&long, &outlined, 640, 360))),
+            ("share highlight", overlay_hash(&render_caption_at(&cap("one two three"), &lit, 1920, 1080, Some(0.5)))),
+            ("timed highlight", at(&timed(), &lit, 55)),
+            ("karaoke early", at(&timed(), &karaoke, 5)),
+            ("karaoke late", at(&timed(), &karaoke, 55)),
+            ("pop early", at(&timed(), &pop, 5)),
+            ("pop late", at(&timed(), &pop, 55)),
+            ("boxed early", at(&timed(), &boxed, 5)),
+            ("boxed late", at(&timed(), &boxed, 55)),
+            ("tiny frame", overlay_hash(&render_caption(&cap("Short"), &CaptionStyle::default(), 1080, 4))),
+        ];
+        let want: [(&str, u64); 14] = [
+            ("default", 5520362568246255560),
+            ("outlined box", 11284106230791030919),
+            ("top left", 10406813962838808665),
+            ("right middle", 10617208068565443588),
+            ("wrapped", 796010845262244009),
+            ("share highlight", 13636485122709269672),
+            ("timed highlight", 12088678721557389278),
+            ("karaoke early", 7493654544470951715),
+            ("karaoke late", 13523338860026161423),
+            ("pop early", 14302781557373103350),
+            ("pop late", 2867511658224776650),
+            ("boxed early", 10706598969857320295),
+            ("boxed late", 9458445564372423231),
+            ("tiny frame", 1750945977847749743),
+        ];
+        assert_eq!(got.to_vec(), want.to_vec());
     }
 
     #[test]
