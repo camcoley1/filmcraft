@@ -1,4 +1,4 @@
-//! `ai.indexProject`, `ai.search` and `ai.searchResults` (M6e): find media by what it shows.
+//! `ai.indexProject`, `ai.search`, `ai.searchResults` and `ai.openSearchResult` (M6e): find media by what it shows.
 //!
 //! Visual search only: spoken words are found by upstream's `transcript.search` (Text ▸ Search).
 //! Search runs project-wide, never edits the project and makes no undo step, so the job
@@ -45,6 +45,10 @@
 //! `stale`. A newer search replaces an older one: the older job is stopped and its answer, or
 //! failure, is ignored. In a host that must not block (the app) the answer arrives later
 //! (`pending`); `ai.searchResults` returns the last answer for the open project.
+//!
+//! **Open.** `ai.openSearchResult {item, time}` opens a hit's item in the Source monitor at its
+//! time (Text ▸ Search does this for a picture hit), after checking that the item is still a media
+//! file of the project and the time inside it. It sets no marks and changes nothing in the project.
 //!
 //! **Threads.** Everything that touches the index or the media files (reading and parsing the
 //! index, fingerprinting files, moving result files, writing the manifest) runs on the job's
@@ -132,6 +136,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: r#"{"query":str,"limit":1..100=20,"wait":bool=false}"#,
             enabled: |s| helper_ready(s, "search"),
             run: search,
+            journal: false,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "ai.openSearchResult",
+            label: "Open Visual Search Result",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"item":id,"time":tick}"#,
+            enabled: always,
+            run: open_result,
             journal: false,
             named: NamedKeys::NONE,
         },
@@ -1127,6 +1142,26 @@ fn search(s: &mut Session, p: &Value) -> Result<Value> {
             Err(e)
         }
     }
+}
+
+/// `ai.openSearchResult`: open a visual hit's item in the Source monitor at the hit's time, as
+/// `transcript.openSearchResult` opens a spoken one. The item must still be a source of the project
+/// and the time inside it (the project may have changed since the answer). No marks are set and the
+/// project is not changed.
+fn open_result(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "ai.openSearchResult";
+    let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad(cmd, "`item` is required"))?;
+    let time = p.get("time").and_then(Value::as_i64).map(Tick).ok_or_else(|| bad(cmd, "`time` must be a time in ticks"))?;
+    let view = crate::clip_ops::source_view(s, item).ok_or_else(|| bad(cmd, "source is gone"))?;
+    if !matches!(s.project.item(item).map(|i| &i.kind), Some(ItemKind::Media(_))) {
+        return Err(bad(cmd, "the search result is not a media file"));
+    }
+    if time < view.start || time > view.end {
+        return Err(bad(cmd, "search result is outside the source"));
+    }
+    s.execute("source.open", json!({"item":item.0}))?;
+    s.execute("source.setPlayhead", json!({"time":time.0}))?;
+    Ok(json!({"item":item.0,"time":time.0}))
 }
 
 const NO_INDEX: &str = "the project has no search index yet (run ai.indexProject)";

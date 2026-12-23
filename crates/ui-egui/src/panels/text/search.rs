@@ -26,6 +26,10 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 
+#[cfg(feature = "sidecar")]
+#[path = "search_visual.rs"]
+mod visual;
+
 /// Why a search gave no report. Text is translated when shown: the worker thread has no
 /// interface language.
 #[derive(Debug)]
@@ -77,6 +81,9 @@ pub(crate) struct Search {
     /// (no threads yet), and tests of its path.
     inline: bool,
     pub answer: Option<Arc<Answer>>,
+    /// Picture hits of the same query, from the AI helper (feature `sidecar`).
+    #[cfg(feature = "sidecar")]
+    visual: visual::Visual,
 }
 
 impl Default for Search {
@@ -90,6 +97,8 @@ impl Default for Search {
             stepped: None,
             inline: cfg!(target_arch = "wasm32"),
             answer: None,
+            #[cfg(feature = "sidecar")]
+            visual: visual::Visual::default(),
         }
     }
 }
@@ -168,6 +177,12 @@ impl Search {
         self.worker.is_some() || self.stepped.is_some() || self.changed.is_some()
     }
 
+    /// The typed query has settled: its search has started, or there is nothing to search.
+    #[cfg(feature = "sidecar")]
+    fn settled(&self) -> bool {
+        self.changed.is_none()
+    }
+
     /// A scan is waiting for its next step on the UI thread, so the next frame should come now.
     fn stepping(&self) -> bool {
         self.stepped.is_some()
@@ -228,7 +243,7 @@ fn status(answer: Option<&Answer>, busy: bool) -> Vec<String> {
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("text-search"));
     clamp_query(&mut app.ui.project_transcript_query);
-    let mut open: Option<Value> = None;
+    let mut open: Option<(&'static str, Value)> = None;
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Search"), BarKind::Tool).show(ui, |ui, _| {
             // Select Find Box focuses the shown tab's search field by the Text panel's find key.
@@ -250,11 +265,25 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             }
         }
         let answer = app.media_search.answer.clone();
+        #[cfg(feature = "sidecar")]
+        let pictures = {
+            let query = app.ui.project_transcript_query.clone();
+            if app.media_search.settled() {
+                visual::send(app, &query);
+            }
+            visual::repaint(app, ui.ctx(), &query);
+            (visual::status(app, &query), visual::rows(app, ui.ctx(), &query))
+        };
         // Results arrive while focus stays in the query field: a status bar is a polite live region, so
         // screen readers hear the count, a notice or a refusal. Plain text colour: the words say it.
         Bar::new(tl!("Search status"), BarKind::Status).show(ui, |ui, _| {
             for line in status(answer.as_deref(), busy) {
                 Text::new(line).show(ui);
+            }
+            // a query the spoken-word search refused lists no results at all, pictures included
+            #[cfg(feature = "sidecar")]
+            for line in pictures.0.iter().filter(|_| !matches!(answer.as_deref(), Some(Err(_)))) {
+                Text::new(line.clone()).show(ui);
             }
         });
         let Some(answer) = answer else { return };
@@ -263,7 +292,12 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         }
         let Ok(report) = answer.as_ref() else { return };
         let rates = app.media_search.rates.as_ref().map(|(_, rates)| rates);
-        let indices: Vec<usize> = (0..report.matches.len()).collect();
+        // spoken-word results first, then picture hits (feature `sidecar`) after them
+        let spoken = report.matches.len();
+        #[cfg(feature = "sidecar")]
+        let indices: Vec<usize> = (0..spoken + pictures.1.len()).collect();
+        #[cfg(not(feature = "sidecar"))]
+        let indices: Vec<usize> = (0..spoken).collect();
         let source = keyed(&indices, |index| *index);
         let mut shown = None;
         Stack::new().fill().pad(Pad::Control).show(ui, |ui, _| {
@@ -272,6 +306,10 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                     ui,
                     &source,
                     &mut |index, icx| {
+                        #[cfg(feature = "sidecar")]
+                        if let Some(hit) = index.checked_sub(spoken).and_then(|at| pictures.1.get(at)) {
+                            return visual::row(hit, *index - spoken, icx.row.striped);
+                        }
                         let Some(hit) = report.matches.get(*index) else { return ListRow::spacer() };
                         let rate = rates.and_then(|rates| rates.get(&hit.item)).copied().unwrap_or_default();
                         let tc = |t| format_time(t, rate, false, TimeDisplay::Timecode, 48_000);
@@ -296,12 +334,16 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                 _ => None,
             };
             if let Some(hit) = index.and_then(|index| report.matches.get(index)) {
-                open = Some(json!({"item": hit.item.0, "from": hit.from, "to": hit.to}));
+                open = Some(("transcript.openSearchResult", json!({"item": hit.item.0, "from": hit.from, "to": hit.to})));
+            }
+            #[cfg(feature = "sidecar")]
+            if let Some(hit) = index.and_then(|index| index.checked_sub(spoken)).and_then(|at| pictures.1.get(at)) {
+                open = Some(visual::open(hit));
             }
         }
     });
-    if let Some(params) = open {
-        match app.session.execute("transcript.openSearchResult", params) {
+    if let Some((command, params)) = open {
+        match app.session.execute(command, params) {
             Ok(_) => app.show_panel(PanelKind::Source),
             Err(e) => app.ui.status = tlf!("Could not open the search result: {error}", error = e.to_string()),
         }

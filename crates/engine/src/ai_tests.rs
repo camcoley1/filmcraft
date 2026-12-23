@@ -148,6 +148,7 @@ fn the_ai_menu_entries_are_the_ported_ones() {
             "ai.indexProject",
             "ai.interpolate",
             "ai.musicFit",
+            "ai.openSearchResult",
             "ai.reframe",
             "ai.search",
             "ai.searchResults",

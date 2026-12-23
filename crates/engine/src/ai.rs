@@ -11,7 +11,7 @@
 //! | `ai.interpolate` | Clip ▸ AI | M6f: [`interpolate`] |
 //! | `ai.reframe` | Clip ▸ AI | M6a: [`reframe`] |
 //! | `ai.echo` | (none) | the protocol test kind |
-//! | `ai.indexProject` `ai.search` `ai.searchResults` | (none) | M6e visual search, project-wide, nothing applied to the project: [`search`] |
+//! | `ai.indexProject` `ai.search` `ai.searchResults` `ai.openSearchResult` | (none) | M6e visual search, project-wide, nothing applied to the project: [`search`] |
 //!
 //! A job kind the engine cannot apply is refused before the helper is asked ([`APPLIED_KINDS`],
 //! [`apply`]).
